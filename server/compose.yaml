@@ -60,7 +60,7 @@ services:
       CLIENTS_ENDPOINT: http://clients:8000
       IMPORT_API_ENDPOINT: http://import-api:8000
       OPERATOR_WORK_ENDPOINT: http://operator-work:8000
-      # Assistant Service пока не развёрнут: его маршруты ответят 502.
+      # Сетевой alias assistant у ai-assistent сохраняет адрес внутреннего контракта.
       ASSISTANT_ENDPOINT: http://assistant:8000
     ports:
       - "${GATEWAY_HOST_PORT:-8080}:${GATEWAY_PORT:-8080}"
@@ -254,6 +254,26 @@ services:
       timeout: 6s
       retries: 3
       start_period: 15s
+
+  ai-assistent:
+    image: ghcr.io/${GHCR_OWNER:-slipynil}/kontur-kcr-ai-assistent:${ASSISTANT_IMAGE_TAG:-${IMAGE_TAG:-latest}}
+    restart: unless-stopped
+    # MCP слушает только 127.0.0.1:8001 внутри контейнера; порты на хост не публикуются.
+    environment:
+      ASSISTANT_PORT: "8000"
+      ASSISTANT_MCP_PORT: "8001"
+      AI_ASSISTENT_LOG_LEVEL: ${AI_ASSISTENT_LOG_LEVEL:-info}
+      CLIENTS_ENDPOINT: http://clients:8000
+      OPERATOR_WORK_ENDPOINT: http://operator-work:8000
+      CLIENT_HISTORY_ENDPOINT: http://client-history:8000
+      ASSISTANT_UPSTREAM_TIMEOUT_MS: ${ASSISTANT_UPSTREAM_TIMEOUT_MS:-10000}
+      ASSISTANT_PROVIDER_BASE_URL: ${ASSISTANT_PROVIDER_BASE_URL:-}
+      ASSISTANT_PROVIDER_API_KEY: ${ASSISTANT_PROVIDER_API_KEY:-}
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-}
+    networks:
+      default:
+        aliases: [assistant]
+    stop_grace_period: 15s
 
   frontend:
     image: ghcr.io/${GHCR_OWNER:-slipynil}/kontur-kcr-frontend:${IMAGE_TAG:-latest}

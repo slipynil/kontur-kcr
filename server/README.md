@@ -1,9 +1,10 @@
 # Стек на dev-сервере
 
 `server/compose.yaml` собирает всю систему **из готовых образов GHCR** — на сервере
-ничего не билдится. Джобы `deploy-to-dev-server` в CI каждого сервиса (после
+ничего не билдится. Джобы `deploy-to-dev-server` в CI сервисов (после
 `docker-build-and-push`) сами копируют compose-файл и миграции gateway на сервер
-и выполняют `pull` + `up -d` при пуше в `dev`.
+и выполняют `pull` + `up -d` при пуше в `dev`. Джоба ИИ-помощника обновляет только
+`ai-assistent`; остальные сервисные джобы и ручной workflow обновляют весь стек.
 
 ## Одноразовая настройка сервера
 
@@ -48,13 +49,18 @@
 | import-api / import-worker | `kontur-kcr-import-worker` |
 | operator-work | `kontur-kcr-operator-work` |
 | client-history | `kontur-kcr-client-history` |
+| ai-assistent | `kontur-kcr-ai-assistent` (HTTP 8000 внутри сети; MCP 8001 только на loopback контейнера) |
 | identity-db, clients-db, import-db, operator-work-db, client-history-db | `postgres:17` |
 | rabbitmq | `rabbitmq:4` |
 
-ИИ-помощник `ai-assistent` реализуется на Node.js 26.12 и TypeScript
-(Vercel AI SDK 7, встроенный MCP TypeScript SDK v2). Инструменты чтения и Skills
-уже есть в [`services/ai-assistent`](../services/ai-assistent/README.md);
-сервис пока не развёрнут в этом стеке Compose.
+ИИ-помощник `ai-assistent` включён в Compose как отдельный сервис без БД и
+томов. Стек — Node.js 26.12, TypeScript, Vercel AI SDK 7 и встроенный MCP
+TypeScript SDK v2. Gateway использует сетевой alias `assistant:8000`.
+Порты ассистента на хост не публикуются; MCP доступен только на
+`127.0.0.1:8001` внутри контейнера. Проверка здоровья — `GET /healthz`.
+Сейчас реализованы MCP-инструменты и Skills; публичные summary/chat/filter-query
+и агент остаются следующим шагом. Здоровый контейнер подтверждает запуск
+сервиса, а не готовность этих пользовательских функций.
 
 Client History хранит хронику взаимодействия клиента ([ADR-0020](../docs/adr/0020-client-history-service.md)):
 имена авторов читает во внутреннем API Gateway, наличие клиента — в Clients
@@ -66,6 +72,53 @@ Client History хранит хронику взаимодействия клие
 Миграции: Python-сервисы — one-shot контейнеры `alembic upgrade head` из тех же
 образов (пересоздаются при смене образа); gateway — `migrate/migrate` с
 SQL-файлами из `services/gateway/migrations`, которые CI кладёт рядом с compose.
+
+## Деплой ИИ-помощника
+
+Существующий workflow `assistant-service-pr-checks.yml` проверяет код и собирает
+production-образ. В PR образ запускается для проверки `/healthz`, в GHCR ничего
+не публикуется. Push в `dev` или `main` публикует теги `latest` и SHA коммита;
+только push в `dev` запускает автоматический деплой на сервер. Нужны уже
+используемые секреты GitHub Actions `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY` и
+доступ серверного Docker к GHCR (`read:packages`). Новые SSH-секреты не нужны.
+
+Деплой копирует Compose, шаблон `.env.example` и миграции Gateway в `/srv/kontur`.
+Файл `server/.env` сохраняется. Затем скачивается образ ассистента и пересоздаётся
+только `ai-assistent`, без перезапуска других сервисов. Джоба использует общую
+очередь `deploy-dev-server` и ожидает успешный healthcheck до 90 секунд;
+если контейнер не стал healthy, деплой завершается ошибкой.
+
+Настройки добавляются в `/srv/kontur/server/.env` по обновлённому шаблону:
+
+| Переменная | Значение по умолчанию |
+|---|---|
+| `ASSISTANT_IMAGE_TAG` | Пусто — используется общий `IMAGE_TAG`, обычно `latest` |
+| `AI_ASSISTENT_LOG_LEVEL` | `info` |
+| `ASSISTANT_UPSTREAM_TIMEOUT_MS` | `10000` |
+| `ASSISTANT_PROVIDER_BASE_URL` | Пусто; база согласованного OpenAI-compatible API |
+| `ASSISTANT_PROVIDER_API_KEY` | Пусто; настоящий ключ хранится только в серверном `.env` |
+| `ASSISTANT_MODEL` | Пусто; согласованный идентификатор модели |
+
+Провайдер и модель пока не выбраны. Текущий MCP-сервис запускается с пустыми
+настройками провайдера, поэтому для первого деплоя новые обязательные секреты
+не нужны. Внутренние API заданы в Compose: `clients:8000`, `operator-work:8000`,
+`client-history:8000`. Полный состав переменных — в
+[`services/ai-assistent/README.md`](../services/ai-assistent/README.md).
+
+Ручное обновление только ассистента на уже настроенном сервере:
+
+```bash
+cd /srv/kontur
+docker compose --env-file server/.env -f server/compose.yaml pull ai-assistent
+docker compose --env-file server/.env -f server/compose.yaml up -d --no-deps --wait --wait-timeout 90 ai-assistent
+docker compose --env-file server/.env -f server/compose.yaml ps ai-assistent
+docker compose --env-file server/.env -f server/compose.yaml logs --tail=100 ai-assistent
+```
+
+Для отката только ассистента задайте `ASSISTANT_IMAGE_TAG=<SHA>` в серверном
+`.env` и повторите эти команды. Этот SHA должен существовать у образа
+`kontur-kcr-ai-assistent`. Закреплённый тег сохраняется и при автоматических
+деплоях; очистите `ASSISTANT_IMAGE_TAG`, чтобы вернуться к общему `IMAGE_TAG`.
 
 ## Ручной деплой из GitHub Actions
 
