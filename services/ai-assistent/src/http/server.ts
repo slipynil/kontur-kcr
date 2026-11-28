@@ -13,8 +13,8 @@ export interface RouteContext {
 
 export interface Route {
   method: string;
-  /** Exact request path, without a query string. */
-  path: string;
+  /** Exact path or an anchored parameterized-path pattern, without a query string. */
+  path: string | RegExp;
   /** Level of the access line; health checks log at `debug` to stay quiet. */
   accessLog?: LogLevel;
   handle(req: IncomingMessage, res: ServerResponse, context: RouteContext): Promise<void> | void;
@@ -53,18 +53,12 @@ function pathnameOf(target: string | undefined): string {
 }
 
 /**
- * Minimal HTTP server on Node built-ins: exact-path routes, an access line per
+ * Minimal HTTP server on Node built-ins: exact or parameterized routes, an access line per
  * request (method, path, status and duration only — never headers or bodies)
  * and a JSON error for everything else.
  */
 export function createHttpServer(options: HttpServerOptions): Server {
   const { logger, routes } = options;
-  const routesByPath = new Map<string, Route[]>();
-  for (const route of routes) {
-    const group = routesByPath.get(route.path) ?? [];
-    group.push(route);
-    routesByPath.set(route.path, group);
-  }
 
   const server = createServer((req, res) => {
     void handleRequest(req, res);
@@ -84,8 +78,8 @@ export function createHttpServer(options: HttpServerOptions): Server {
     });
 
     try {
-      const candidates = routesByPath.get(path);
-      if (!candidates) {
+      const candidates = routes.filter(route => typeof route.path === 'string' ? route.path === path : route.path.test(path));
+      if (!candidates.length) {
         sendJson(res, 404, NOT_FOUND);
         return;
       }
