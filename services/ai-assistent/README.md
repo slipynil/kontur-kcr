@@ -40,6 +40,12 @@ per-request handler SDK v2 без сессий, БД и кэша клиентс�
 ## Запуск и проверка
 
 Node.js 26.12, `npm ci`, `npm run build`, `npm start`.
+Для локального запуска с файлом настроек скопируйте [`.env.example`](.env.example)
+в `.env`, заполните параметры провайдера и после сборки выполните
+`node --env-file=.env dist/index.js`. Шаблон использует порты хоста из
+`docs/local-development.md`: HTTP ассистента — `8004`, MCP — `8104`, Clients —
+`8001`, Operator Work — `8003`, Client History — `8005`. `npm start` сам файл
+`.env` не загружает: он использует уже установленные переменные окружения.
 Проверки: `npm run typecheck`, `npm run lint`, `npm run test:coverage`.
 ESLint проверяет код, TypeScript — типы, Jest — тесты и покрытие statements
 не ниже 50% (порог задан в `jest.config.mjs` и используется в CI).
