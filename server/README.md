@@ -51,7 +51,10 @@
 | identity-db, clients-db, import-db, operator-work-db, client-history-db | `postgres:17` |
 | rabbitmq | `rabbitmq:4` |
 
-Assistant Service пока не реализован и не развёрнут.
+ИИ-помощник `ai-assistent` реализуется на Node.js 26.12 и TypeScript
+(Vercel AI SDK 7, встроенный MCP TypeScript SDK v2). Инструменты чтения и Skills
+уже есть в [`services/ai-assistent`](../services/ai-assistent/README.md);
+сервис пока не развёрнут в этом стеке Compose.
 
 Client History хранит хронику взаимодействия клиента ([ADR-0020](../docs/adr/0020-client-history-service.md)):
 имена авторов читает во внутреннем API Gateway, наличие клиента — в Clients
