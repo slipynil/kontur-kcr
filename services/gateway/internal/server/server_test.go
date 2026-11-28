@@ -623,7 +623,7 @@ func TestAssistantChatStreamsThroughGateway(t *testing.T) {
 	token := env.login(t, "operator")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", gateway.URL+"/api/v1/assistant/chat/6671-0042", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/api/v1/assistant/chat/6671-0042", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestAssistantChatStreamsThroughGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Vercel-Ai-Ui-Message-Stream") != "v1" {
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Vercel-Ai-Ui-Message-Stream") != "v1" {
 		t.Fatalf("unexpected stream response: %v", response)
 	}
 	reader := bufio.NewReader(response.Body)

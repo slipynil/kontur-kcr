@@ -256,7 +256,7 @@ func TestAssistantDeadline(t *testing.T) {
 	var requestDeadline time.Time
 	assistantHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		requestDeadline, _ = r.Context().Deadline()
-	})).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/assistant/chat/A", http.NoBody))
+	})).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/chat/A", http.NoBody))
 	if !w.deadline.Equal(requestDeadline) || w.deadline.Before(start.Add(assistantTimeout)) || w.deadline.After(time.Now().Add(assistantTimeout)) {
 		t.Fatalf("write deadline %v, request deadline %v", w.deadline, requestDeadline)
 	}
@@ -272,8 +272,8 @@ func TestAssistantUnavailable(t *testing.T) {
 	}
 	for _, path := range []string{"summary/A", "chat/A", "filter-query"} {
 		w := httptest.NewRecorder()
-		upstreams.Handler(ServiceAssistant).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/assistant/"+path, http.NoBody))
-		if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"ASSISTANT_UNAVAILABLE"`) {
+		upstreams.Handler(ServiceAssistant).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/"+path, http.NoBody))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"ASSISTANT_UNAVAILABLE"`) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
@@ -297,7 +297,7 @@ func TestAssistantCancellation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r := httptest.NewRequest("POST", "/api/v1/assistant/chat/A", http.NoBody).WithContext(ctx)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/chat/A", http.NoBody).WithContext(ctx)
 		upstreams.Handler(ServiceAssistant).ServeHTTP(httptest.NewRecorder(), r)
 	}()
 	select {
