@@ -34,6 +34,10 @@ services:
     build:
       context: ../services/client-history
 
+  ai-assistent:
+    build:
+      context: ../services/ai-assistent
+
   frontend:
     build:
       context: ../frontend

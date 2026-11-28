@@ -44,6 +44,6 @@
 | import-worker-pr-checks | `services/import-worker` | Python 3.14, Poetry, Ruff |
 | operator-work-service-pr-checks | `services/operator-work` | Python 3.14, Poetry, Ruff |
 | client-history-service-pr-checks | `services/client-history` | Python 3.14, Poetry, Ruff |
-| assistant-service-pr-checks | `services/ai-assistent` | Node.js 26.12, TypeScript, ESLint, Jest (покрытие ≥50%) |
+| assistant-service-pr-checks | `services/ai-assistent` | Node.js 26.12, TypeScript, ESLint, Jest (покрытие ≥50%); сборка GHCR-образа и деплой ассистента при push в dev |
 | frontend-pr-checks | `frontend` | Node.js 26.12, Next.js, ESLint, Jest |
 | deploy | `server/compose.yaml` | ручной деплой стека на dev-сервер по кнопке (`workflow_dispatch`) |

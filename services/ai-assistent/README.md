@@ -18,6 +18,14 @@ ESLint проверяет код, TypeScript — типы, Jest — тесты �
 не ниже 50% (порог задан в `jest.config.mjs` и используется в CI).
 Skills остаются в `skills/` рядом с `dist/` при упаковке сервиса.
 
+Production-образ собирается из `Dockerfile` этого каталога: в runtime входят
+`dist/`, Skills и только production-зависимости; процесс работает от пользователя
+`node`. CI публикует `kontur-kcr-ai-assistent` в GHCR после проверок, при push
+в `dev` обновляет сервис в серверном Compose и ждёт успешного `/healthz`.
+Настройки окружения, ручной запуск и откат — в
+[`server/README.md`](../../server/README.md#деплой-ии-помощника), шаблон —
+[`server/.env.example`](../../server/.env.example).
+
 | Переменная | По умолчанию |
 |---|---|
 | `ASSISTANT_PORT` | `8000`, интерфейс `0.0.0.0` |
