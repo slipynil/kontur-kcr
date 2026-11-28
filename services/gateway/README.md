@@ -39,7 +39,14 @@ migrations/     golang-migrate (таблица users, docs/db/ddl/identity.sql)
 | `GET/POST /api/v1/clients/{kcr_code}/events` | Operator Work | ADMIN, OPERATOR |
 | `POST /api/v1/clients/{kcr_code}/take`, `/api/v1/reassignment-notifications*` | Operator Work | OPERATOR |
 | `POST /api/v1/imports`, `GET /api/v1/imports/{batch_id}`, `POST .../rollback` | Import Worker | ADMIN |
-| `/api/v1/assistant/*` | Assistant | ADMIN, OPERATOR |
+| `GET /api/v1/assistant/summary/{kcr_code}`, `POST /api/v1/assistant/chat/{kcr_code}` | Assistant | ADMIN, OPERATOR (проверяется видимость клиента) |
+| `POST /api/v1/assistant/filter-query` | Assistant | ADMIN |
+
+Для операций Assistant таймаут ожидания заголовков и всего ответа — 5 минут,
+включая отдельный write deadline HTTP-сервера (ADR-0022). Поток чата
+передаётся без накопления; отмена запроса прерывает обращение к Assistant.
+При сетевой недоступности Assistant Gateway возвращает `503 ASSISTANT_UNAVAILABLE`.
+Старый чат без кода клиента `/api/v1/assistant/chat` не поддерживается.
 
 Агрегация карточки клиента (ADR-0005, п. 8) и публичные маршруты удаления клиентов
 (нет внутренних контрактов удаления у Import) будут добавлены отдельно.

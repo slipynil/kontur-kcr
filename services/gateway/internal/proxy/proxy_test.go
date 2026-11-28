@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -237,4 +238,82 @@ func TestHandlerUnknownService(t *testing.T) {
 		}
 	}()
 	_ = upstreams.Handler("unknown-service")
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func TestAssistantDeadline(t *testing.T) {
+	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	start := time.Now()
+	var requestDeadline time.Time
+	assistantHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requestDeadline, _ = r.Context().Deadline()
+	})).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/chat/A", http.NoBody))
+	if !w.deadline.Equal(requestDeadline) || w.deadline.Before(start.Add(assistantTimeout)) || w.deadline.After(time.Now().Add(assistantTimeout)) {
+		t.Fatalf("write deadline %v, request deadline %v", w.deadline, requestDeadline)
+	}
+}
+
+func TestAssistantUnavailable(t *testing.T) {
+	upstream, _ := newRecordingUpstream(t)
+	target := upstream.URL
+	upstream.Close()
+	upstreams, err := New(slog.Default(), time.Second, target, target, target, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"summary/A", "chat/A", "filter-query"} {
+		w := httptest.NewRecorder()
+		upstreams.Handler(ServiceAssistant).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/"+path, http.NoBody))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"ASSISTANT_UNAVAILABLE"`) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAssistantCancellation(t *testing.T) {
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer upstream.Close()
+	upstreams, err := New(slog.Default(), time.Second, upstream.URL, upstream.URL, upstream.URL, upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/chat/A", http.NoBody).WithContext(ctx)
+		upstreams.Handler(ServiceAssistant).ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream did not start")
+	}
+	cancel()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream was not cancelled")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not finish")
+	}
 }

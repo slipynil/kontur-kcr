@@ -4,6 +4,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -35,6 +37,8 @@ const (
 const (
 	publicPrefix   = "/api/v1"
 	internalPrefix = "/internal/v1"
+	// ADR-0022: model responses may exceed ordinary upstream and server timeouts.
+	assistantTimeout = 5 * time.Minute
 )
 
 // Таймауты транспорта к внутренним сервисам.
@@ -88,9 +92,33 @@ func New(
 		if target.Scheme == "" || target.Host == "" {
 			return nil, fmt.Errorf("invalid %s upstream url %q: scheme and host are required", name, rawURL)
 		}
-		handlers[name] = newReverseProxy(log, name, target, transport)
+		serviceTransport := transport
+		if name == ServiceAssistant {
+			serviceTransport = transport.Clone()
+			serviceTransport.ResponseHeaderTimeout = assistantTimeout
+		}
+		handler := newReverseProxy(log, name, target, serviceTransport)
+		if name == ServiceAssistant {
+			handler = assistantHandler(handler)
+		}
+		handlers[name] = handler
 	}
 	return &Upstreams{handlers: handlers}, nil
+}
+
+// assistantHandler extends only assistant requests, including the server's write
+// deadline. The context still bounds the complete response and follows cancellation.
+func assistantHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), assistantTimeout)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			httpx.WriteError(w, http.StatusServiceUnavailable, "ASSISTANT_UNAVAILABLE", "Помощник временно недоступен, повторите позже")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Handler возвращает прокси-обработчик сервиса; неизвестное имя — ошибка сборки роутера.
@@ -127,7 +155,11 @@ func newReverseProxy(log *slog.Logger, name string, target *url.URL, transport h
 				"path", r.URL.Path,
 				"error", err,
 			)
-			httpx.WriteError(w, http.StatusServiceUnavailable, httpx.CodeServiceUnavailable,
+			code := httpx.CodeServiceUnavailable
+			if name == ServiceAssistant {
+				code = "ASSISTANT_UNAVAILABLE"
+			}
+			httpx.WriteError(w, http.StatusServiceUnavailable, code,
 				"Сервис временно недоступен, повторите позже")
 		},
 		Transport: transport,

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -125,6 +126,10 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T) *testEnv {
+	return newTestEnvWithAssistant(t, nil)
+}
+
+func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
 	t.Helper()
 
 	startSpy := func() (*httptest.Server, *upstreamSpy) {
@@ -169,6 +174,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	operatorServer, operatorSpy := startSpy()
 	importServer, importSpy := startSpy()
 	assistantServer, assistantSpy := startSpy()
+	if assistant != nil {
+		assistantServer = httptest.NewServer(assistant)
+		t.Cleanup(assistantServer.Close)
+	}
 
 	configs.Initialize(".env", t.TempDir(), "env")
 	cfg := configs.GetConfig()
@@ -457,8 +466,8 @@ func TestProxyRoutingTable(t *testing.T) {
 			token: admin, wantCode: http.StatusOK, wantSpy: env.importAPI, wantPath: "GET /internal/v1/imports/22222222-2222-2222-2222-222222222222",
 		},
 		{
-			name: "assistant chat", method: http.MethodPost, target: "/api/v1/assistant/chat",
-			token: admin, wantCode: http.StatusOK, wantSpy: env.assistant, wantPath: "POST /internal/v1/assistant/chat",
+			name: "assistant chat", method: http.MethodPost, target: "/api/v1/assistant/chat/6671-0042",
+			token: admin, wantCode: http.StatusOK, wantSpy: env.assistant, wantPath: "POST /internal/v1/assistant/chat/6671-0042",
 		},
 	}
 	for _, tt := range tests {
@@ -534,6 +543,115 @@ func TestProxyRoleRestrictions(t *testing.T) {
 				t.Fatalf("status = %d, want 401/403", w.Code)
 			}
 		})
+	}
+}
+
+func TestAssistantRoutes(t *testing.T) {
+	env := newTestEnv(t)
+	admin := env.login(t, "admin")
+	operator := env.login(t, "operator")
+	for _, tt := range []struct {
+		name, method, path, token string
+		status                    int
+	}{
+		{"admin summary", "GET", "/summary/6671-0042", admin, 200},
+		{"operator summary", "GET", "/summary/6671-0042", operator, 200},
+		{"admin chat", "POST", "/chat/6671-0042", admin, 200},
+		{"operator chat", "POST", "/chat/6671-0042", operator, 200},
+		{"admin filter", "POST", "/filter-query", admin, 200},
+		{"operator filter", "POST", "/filter-query", operator, 403},
+		{"anonymous summary", "GET", "/summary/6671-0042", "", 401},
+		{"anonymous chat", "POST", "/chat/6671-0042", "", 401},
+		{"anonymous filter", "POST", "/filter-query", "", 401},
+		{"hidden summary", "GET", "/summary/HIDDEN", operator, 404},
+		{"hidden chat", "POST", "/chat/HIDDEN", operator, 404},
+		{"legacy unscoped chat", "POST", "/chat", admin, 404},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := len(env.assistant.paths)
+			w := env.do(tt.method, "/api/v1/assistant"+tt.path, tt.token)
+			if w.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tt.status, w.Body.String())
+			}
+			if tt.status != 200 {
+				if len(env.assistant.paths) != before {
+					t.Fatal("rejected request reached assistant")
+				}
+				return
+			}
+			if got := env.assistant.paths[before:]; len(got) != 1 || got[0] != tt.method+" /internal/v1/assistant"+tt.path {
+				t.Fatalf("upstream paths = %v", got)
+			}
+			who, err := env.tokens.Verify(tt.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header := env.assistant.lastHeader()
+			if header.Get("X-User-Id") != who.UserID.String() || header.Get("X-User-Role") != string(who.Role) {
+				t.Fatalf("incorrect assistant identity: %v", header)
+			}
+		})
+	}
+}
+
+func TestAssistantChatStreamsThroughGateway(t *testing.T) {
+	const body = `{"messages":[{"id":"m1","role":"user","parts":[{"type":"text","text":"Context?"}]}]}`
+	const first = "data: {\"type\":\"start\",\"messageId\":\"a1\"}\n"
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	upstreamRequest := make(chan *http.Request, 1)
+	upstreamBody := make(chan string, 1)
+	env := newTestEnvWithAssistant(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		upstreamRequest <- r.Clone(context.Background())
+		upstreamBody <- string(data)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Vercel-Ai-Ui-Message-Stream", "v1")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = io.WriteString(w, first+"\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		case <-r.Context().Done():
+		}
+	}))
+	gateway := httptest.NewServer(env.handler)
+	defer gateway.Close()
+	token := env.login(t, "operator")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/api/v1/assistant/chat/6671-0042", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Role", "ADMIN")
+	req.Header.Set("X-User-Id", "spoofed")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Vercel-Ai-Ui-Message-Stream") != "v1" {
+		t.Fatalf("unexpected stream response: %v", response)
+	}
+	reader := bufio.NewReader(response.Body)
+	if line, err := reader.ReadString('\n'); err != nil || line != first {
+		t.Fatalf("first event before completion = %q, %v", line, err)
+	}
+	got := <-upstreamRequest
+	who, _ := env.tokens.Verify(token)
+	if got.URL.Path != "/internal/v1/assistant/chat/6671-0042" || got.Header.Get("X-User-Role") != "OPERATOR" || got.Header.Get("X-User-Id") != who.UserID.String() || <-upstreamBody != body {
+		t.Fatalf("incorrect upstream request: %v", got)
+	}
+	unblock()
+	rest, err := io.ReadAll(reader)
+	if err != nil || string(rest) != "\ndata: [DONE]\n\n" {
+		t.Fatalf("stream tail = %q, %v", rest, err)
 	}
 }
 
