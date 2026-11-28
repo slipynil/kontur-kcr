@@ -111,7 +111,6 @@ func New(deps Deps) (http.Handler, error) {
 				r.Delete("/clients/{kcr_code}", recoveryCoordinator.DeleteClient)
 				r.Delete("/clients/{kcr_code}/snapshots/{quarter}", recoveryCoordinator.DeleteQuarter)
 				r.Post("/assistant/filter-query", upstreams.HandlerFunc(proxy.ServiceAssistant))
-				r.Post("/assistant/chat", upstreams.HandlerFunc(proxy.ServiceAssistant))
 			})
 
 			// Чтение реестра, карточек, лента событий и ИИ — обе роли.
@@ -124,6 +123,7 @@ func New(deps Deps) (http.Handler, error) {
 				r.Get("/clients/{kcr_code}/events", cardAggregator.VisibleClient(cardAggregator.EventFeed))
 				r.Post("/clients/{kcr_code}/events", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceOperatorWork)))
 				r.Get("/assistant/summary/{kcr_code}", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceAssistant)))
+				r.Post("/assistant/chat/{kcr_code}", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceAssistant)))
 			})
 
 			// Рабочие действия оператора — только OPERATOR.
