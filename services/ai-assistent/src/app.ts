@@ -4,6 +4,8 @@ import { createLogger, type Logger } from './log.js';
 import { HTTP_HOST, closeServer, createHttpServer, listen } from './http/server.js';
 import { healthRoute } from './http/routes.js';
 import { createMcpServer, MCP_HOST } from './mcp.js';
+import { assistantRoutes } from './http/assistant.js';
+import type { LanguageModel } from 'ai';
 
 /** Upper bound of a graceful shutdown; connections still open are dropped afterwards. */
 export const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -21,13 +23,18 @@ export interface App {
 
 export interface AppDependencies {
   logger?: Logger;
+  model?: LanguageModel;
 }
 
 /** Wires the process together: configuration in, one start/stop handle out. */
 export function createApp(config: Config, deps: AppDependencies = {}): App {
   const logger = deps.logger ?? createLogger({ level: config.log.level });
-  const httpServer = createHttpServer({ logger, routes: [healthRoute()] });
   let mcp: Awaited<ReturnType<typeof createMcpServer>> | undefined;
+  const httpServer = createHttpServer({ logger, routes: [healthRoute(), ...assistantRoutes(config, () => {
+    const address = mcp?.server.address() as AddressInfo | null;
+    if (!address) throw new Error('MCP is not listening');
+    return `http://${MCP_HOST}:${address.port}/mcp`;
+  }, deps.model)] });
   let stopping = false;
 
   return {
