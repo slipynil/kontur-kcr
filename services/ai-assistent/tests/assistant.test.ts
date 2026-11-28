@@ -150,7 +150,9 @@ it.each(['accept', 'decline', 'cancel'] as const)('pauses MCP input required and
     input: input.input, output: { action, ...(action === 'accept' ? { content: { quarter: '2026_Q4' } } : {}) },
   }] }] });
   expect(reply.status).toBe(200);
-  expect(await reply.text()).toContain('[DONE]');
+  const replyText = await reply.text();
+  expect(replyText).toContain('"messageId":"a1"');
+  expect(replyText).toContain('[DONE]');
   expect(reads.some(read => read.path.includes('snapshots/history'))).toBe(action === 'accept');
 });
 

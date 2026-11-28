@@ -87,7 +87,8 @@ export function assistantRoutes(config: Config, mcpEndpoint: () => string, model
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache',
           'x-vercel-ai-ui-message-stream': 'v1', 'x-accel-buffering': 'no' });
         const write = (value: object | '[DONE]') => event(res, signal, value);
-        await write({ type: 'start', messageId: randomUUID() });
+        const lastMessage = chat.data.messages.at(-1)!;
+        await write({ type: 'start', messageId: lastMessage.role === 'assistant' ? lastMessage.id : randomUUID() });
         await write({ type: 'start-step' });
         if (prepared.input) {
           const toolCallId = randomUUID();
