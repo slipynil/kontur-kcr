@@ -60,7 +60,8 @@ mise run run                  # gateway на :8080
 (`/usr/local/bin/seed-admin`): на сервере первый админ создаётся разовым
 запуском `docker compose run` — см. «Первый администратор» в `server/README.md`.
 
-Python-сервисы адресуются переменными `*_ENDPOINT` (порты —
+Внутренние сервисы, включая ИИ-помощник `ai-assistent` на Node.js/TypeScript,
+адресуются переменными `*_ENDPOINT` (порты —
 docs/local-development.md). Контейнерный `gateway` из compose по умолчанию
 использует имена сервисов из внутренних контрактов (общая docker-сеть).
 

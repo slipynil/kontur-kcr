@@ -1,8 +1,10 @@
 # ai-assistent
 
-TypeScript-сервис по ADR-0022. В этом PR завершён шаг 2 гипотезы: инструменты
-чтения, Skills, конфигурация провайдера. Публичные summary/chat/filter-query и
-агент реализуются следующим PR. Сейчас публичный сервер отвечает только `/healthz`.
+ИИ-помощник на Node.js 26.12 и TypeScript по ADR-0022. Стек: Vercel AI SDK 7,
+MCP TypeScript SDK v2, Zod 4; зависимости устанавливаются через npm.
+Реализованы инструменты чтения, Skills и конфигурация провайдера. Публичные
+summary/chat/filter-query и агент остаются следующим шагом реализации.
+Сейчас публичный сервер отвечает только `/healthz`.
 
 MCP: `http://127.0.0.1:8001/mcp`, Streamable HTTP, MCP 2026-07-28. Используется
 per-request handler SDK v2 без сессий, БД и кэша клиентских данных. Порт MCP
@@ -12,6 +14,8 @@ per-request handler SDK v2 без сессий, БД и кэша клиентс�
 
 Node.js 26.12, `npm ci`, `npm run build`, `npm start`.
 Проверки: `npm run typecheck`, `npm run lint`, `npm run test:coverage`.
+ESLint проверяет код, TypeScript — типы, Jest — тесты и покрытие statements
+не ниже 50% (порог задан в `jest.config.mjs` и используется в CI).
 Skills остаются в `skills/` рядом с `dist/` при упаковке сервиса.
 
 | Переменная | По умолчанию |
