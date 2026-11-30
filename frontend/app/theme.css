@@ -318,8 +318,21 @@ textarea { resize: vertical; min-height: 86px; }
 .dialog-details { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 10px 16px; margin: 0 0 22px; }
 .dialog-details dt { color: var(--muted); font-size: 12px; }
 .dialog-details dd { margin: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
-.card-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-top: 9px; }
+.card-top { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 9px; }
 .card-top .button { padding-inline: 4px; }
+.assistant-log { display: flex; flex-direction: column; gap: 12px; min-height: min(160px, 24dvh); max-height: min(380px, 43dvh); overflow-y: auto; padding: 4px 8px 4px 2px; overscroll-behavior: contain; }
+.assistant-message { max-width: 95%; align-self: flex-start; background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 10px 13px; overflow-wrap: anywhere; }
+.assistant-message-user { align-self: flex-end; background: var(--accent); }
+.assistant-message strong { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+.assistant-message p { white-space: pre-wrap; }
+.assistant-references { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; font-size: 12px; color: var(--muted); }
+.assistant-references ul { margin: 0; padding-left: 18px; list-style: disc; }
+.assistant-clarification-fallback .button { margin-top: 8px; }
+.assistant-status { margin-top: 8px; }
+.assistant-feedback { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.assistant-composer { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.assistant-composer textarea { flex: 1 1 240px; min-width: 0; max-height: 160px; resize: vertical; }
+.assistant-composer .button { margin-left: auto; }
 .tab-strip { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tab-strip [role="tab"] { background: var(--field); color: var(--muted); min-height: 37px; }
 .tab-strip [role="tab"][data-state="active"] { background: var(--accent); color: var(--blue); border-color: var(--blue); }
