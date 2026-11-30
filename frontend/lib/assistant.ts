@@ -46,7 +46,17 @@ export function createChatTransport(code: string) {
   return new DefaultChatTransport({
     api: `/assistant/chat/${encodeURIComponent(code)}`,
     // The contract carries only `messages`; the service fields of the SDK (id, trigger, messageId) are dropped.
-    prepareSendMessagesRequest: ({ messages }) => ({ body: { messages } }),
+    prepareSendMessagesRequest: ({ messages }) => {
+      const last = messages.at(-1);
+      if (last?.role !== 'assistant') return { body: { messages } };
+      // The service resumes the first answered clarification in the last message.
+      // Keep only the current one in the request when a turn asks several questions.
+      const answered = (part: (typeof last.parts)[number]) => part.type === `tool-${inputTool}` && part.state === 'output-available';
+      const latest = last.parts.findLastIndex(answered);
+      if (latest === -1) return { body: { messages } };
+      const parts = last.parts.filter((part, index) => index === latest || !answered(part));
+      return { body: { messages: [...messages.slice(0, -1), { ...last, parts }] } };
+    },
     // The same API base, session token and 401 handling as every other request of the application.
     fetch: (input, init) => api(String(input), init),
   });

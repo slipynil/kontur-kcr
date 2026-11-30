@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ClientAssistantChat } from '../components/client-assistant-chat';
-import { answerChunks, sseResponse } from '../test-support/sse';
+import { answerChunks, continuedChunks, inputChunks, inputRequest, sseResponse } from '../test-support/sse';
 
 function openChat() {
   fireEvent.click(screen.getByRole('button', { name: 'Чат с ассистентом' }));
@@ -59,4 +59,69 @@ it('aborts the request when the chat is closed', async () => {
   const reopened = openChat();
   expect(reopened.getByText('Вопрос')).toBeInTheDocument();
   await reopened.findByRole('button', { name: 'Отправить' });
+});
+
+it.each(['accept', 'cancel'] as const)('continues the same assistant message on clarification %s', async action => {
+  const input = { ...inputRequest, pending: { name: 'get_snapshot_history', arguments: {} } };
+  const originalChunks = inputChunks.map(chunk => chunk.type === 'tool-input-available' && chunk.toolCallId === 'call-2'
+    ? { ...chunk, input } : chunk);
+  (fetch as jest.Mock).mockResolvedValueOnce(sseResponse(...originalChunks))
+    .mockResolvedValueOnce(sseResponse(...continuedChunks));
+  render(<ClientAssistantChat code="A" />);
+  const dialog = openChat();
+  ask(dialog, 'Как менялись документы?');
+  const form = within(await dialog.findByRole('form', { name: 'Запрос на ввод' }));
+  expect(form.getByText(input.message)).toBeInTheDocument();
+  const proceed = form.getByRole('button', { name: action === 'accept' ? 'Продолжить' : 'Отмена' });
+  await waitFor(() => expect(proceed).toBeEnabled());
+  if (action === 'accept') {
+    fireEvent.change(form.getByRole('combobox', { name: 'Квартал' }), { target: { value: '2026_Q4' } });
+  }
+  fireEvent.click(proceed);
+
+  expect(await dialog.findByText('Непереданных документов: 12 из 40.')).toBeInTheDocument();
+  expect(await dialog.findByText(/IV квартал 2026/)).toBeInTheDocument();
+  expect(dialog.getByText('Записи из истории')).toBeInTheDocument();
+  await dialog.findByRole('button', { name: 'Отправить' });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const { messages } = JSON.parse((fetch as jest.Mock).mock.calls[1][1].body);
+  expect(messages.map(({ id, role }: { id: string; role: string }) => ({ id, role }))).toEqual([
+    { id: expect.any(String), role: 'user' }, { id: 'answer-1', role: 'assistant' },
+  ]);
+  expect(messages[1].parts).toContainEqual(expect.objectContaining({
+    type: 'tool-request_input', toolCallId: 'call-2', state: 'output-available', input,
+    output: action === 'accept' ? { action, content: { quarter: '2026_Q4' } } : { action },
+  }));
+  expect(dialog.queryByRole('form', { name: 'Запрос на ввод' })).not.toBeInTheDocument();
+});
+
+it('resumes the latest clarification after consecutive requests and a failed continuation', async () => {
+  const nextChunks = inputChunks.slice(5).map(chunk => 'toolCallId' in chunk
+    ? { ...chunk, toolCallId: 'call-3' } : chunk);
+  (fetch as jest.Mock).mockResolvedValueOnce(sseResponse(...inputChunks))
+    .mockResolvedValueOnce(sseResponse(inputChunks[0], ...nextChunks))
+    .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    .mockResolvedValueOnce(sseResponse(...continuedChunks));
+  render(<ClientAssistantChat code="A" />);
+  const dialog = openChat();
+  ask(dialog, 'Как менялись документы?');
+  for (const quarter of ['2026_Q3', '2026_Q4']) {
+    const select = await dialog.findByRole('combobox', { name: 'Квартал' });
+    const proceed = dialog.getByRole('button', { name: 'Продолжить' });
+    await waitFor(() => expect(proceed).toBeEnabled());
+    fireEvent.change(select, { target: { value: quarter } });
+    fireEvent.click(proceed);
+    await waitFor(() => expect(select).not.toBeInTheDocument());
+  }
+  fireEvent.click(await dialog.findByRole('button', { name: 'Повторить вопрос' }));
+  expect(await dialog.findByText('Непереданных документов: 12 из 40.')).toBeInTheDocument();
+  await dialog.findByRole('button', { name: 'Отправить' });
+  const calls = (fetch as jest.Mock).mock.calls;
+  expect(calls).toHaveLength(4);
+  for (const [, request] of calls.slice(2)) {
+    const parts = JSON.parse(request.body).messages.at(-1).parts;
+    expect(parts.filter((part: { type: string }) => part.type === 'tool-request_input')).toEqual([
+      expect.objectContaining({ toolCallId: 'call-3', output: { action: 'accept', content: { quarter: '2026_Q4' } } }),
+    ]);
+  }
 });

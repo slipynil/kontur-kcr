@@ -325,6 +325,9 @@ textarea { resize: vertical; min-height: 86px; }
 .assistant-message-user { align-self: flex-end; background: var(--accent); }
 .assistant-message strong { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
 .assistant-message p { white-space: pre-wrap; }
+.assistant-references { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; font-size: 12px; color: var(--muted); }
+.assistant-references ul { margin: 0; padding-left: 18px; list-style: disc; }
+.assistant-clarification-fallback .button { margin-top: 8px; }
 .assistant-status { margin-top: 8px; }
 .assistant-feedback { align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .assistant-composer { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
