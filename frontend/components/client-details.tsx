@@ -7,6 +7,7 @@ import { newRequestId, queryString, request } from '@/lib/api';
 import type { ClientCard, EventListResponse, SnapshotHistoryResponse, TakeRequest, TakeResponse, User } from '@/lib/contracts';
 import { businessDate, displayDate, durations, dynamics, Feedback, Pager, QuarterInput, quarterName, quarterPattern, stages, tags, useAction, useResource } from './api-ui';
 import { EventForm } from './event-form';
+import { ClientAssistantChat } from './client-assistant-chat';
 import { ClientHistory } from './client-history';
 import { Badge, ConfirmActions, EmptyState, Metrics, Modal, PageHeader, Tabs } from './presentation';
 import { StructuredDetails } from './structured-details';
@@ -94,7 +95,10 @@ export function ClientDetails({ code, user, call }: { code: string; user: User; 
     <PageHeader title={c?.organization_name ? `${c.organization_name} · ${code}` : code} description="Карточка клиента" />
     <div className="card-top">
       <button type="button" className="button text-link" onClick={() => router.push('/')}><ArrowLeft aria-hidden="true" />К реестру</button>
-      <button type="button" className="button text-link" onClick={refresh}><RefreshCw aria-hidden="true" />Обновить карточку</button>
+      <div className="inline-actions">
+        <button type="button" className="button text-link" onClick={refresh}><RefreshCw aria-hidden="true" />Обновить карточку</button>
+        {c && <ClientAssistantChat key={JSON.stringify([user.id, code])} code={code} organization={c.organization_name} />}
+      </div>
     </div>
     <Feedback {...card} />
     {!removeTarget && !publishOpen && <Feedback {...action} />}
