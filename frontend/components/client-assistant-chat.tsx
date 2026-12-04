@@ -1,12 +1,12 @@
 import { useChat } from '@ai-sdk/react';
 import { isStaticToolUIPart, type ToolUIPart, type UIMessage } from 'ai';
-import { MessageCircle, Send, Square } from 'lucide-react';
+import { Bot, MessageCircle, Send, Square, X } from 'lucide-react';
+import { Dialog } from 'radix-ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { chatFailure, createChatTransport, inputTool } from '@/lib/assistant';
 import type { InputResponse } from '@/lib/contracts';
 import { displayDate, quarterName, quarterPattern } from './api-ui';
 import { InputForm, readInputRequest } from './input-form';
-import { Modal } from './presentation';
 
 function MessageReferences({ parts }: { parts: UIMessage['parts'] }) {
   const records = new Map<string, { date: string; quarter?: string }>();
@@ -33,6 +33,7 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const log = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const stickToBottom = useRef(true);
   const sendingClarification = useRef(false);
   const busy = status === 'submitted' || status === 'streaming';
@@ -81,52 +82,71 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
     }
   }
 
-  return <>
-    <button type="button" className="button text-link" aria-haspopup="dialog" onClick={() => {
-      stickToBottom.current = true;
-      setOpen(true);
-    }}><MessageCircle aria-hidden="true" />Чат с ассистентом</button>
-    <Modal open={open} wide title="Чат с ассистентом" description={organization ? `${organization} · ${code}` : code} onClose={() => {
-      void stop();
-      setOpen(false);
-    }}>
-      <div className="assistant-log" ref={log} role="log" aria-label="История переписки" tabIndex={0} onScroll={event => {
-        const element = event.currentTarget;
-        stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
-      }}>
-        {messages.length === 0 && <p className="muted">Задайте вопрос о документах или истории этого клиента.</p>}
-        {messages.map(message => {
-          const text = message.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
-          if (message.role === 'system') return null;
-          const asksQuestion = waiting && message.id === last?.id;
-          if (!text && !asksQuestion) return null;
-          const isUser = message.role === 'user';
-          return <div key={message.id} className={`assistant-message${isUser ? ' assistant-message-user' : ''}`}>
-            <strong>{isUser ? 'Вы' : 'Ассистент'}</strong>
-            {text && <p>{text}</p>}
-            {!isUser && <MessageReferences parts={message.parts} />}
-            {asksQuestion && (question
-              ? <InputForm key={clarification.toolCallId} requests={[question]} busy={busy} submitLabel="Продолжить"
-                onSubmit={content => { void respond({ action: 'accept', content }); }} onCancel={() => { void respond({ action: 'cancel' }); }} />
-              : <div className="assistant-clarification-fallback">
-                <p>Не удалось показать форму уточнения.</p>
-                <button type="button" className="button secondary" disabled={busy} onClick={() => { void respond({ action: 'cancel' }); }}>Пропустить уточнение</button>
-              </div>)}
-          </div>;
-        })}
-      </div>
-      {busy && <p className="help-text assistant-status" role="status">Ассистент готовит ответ…</p>}
-      {error && <div className="feedback feedback-bad assistant-feedback">
-        <span role="alert">{chatFailure(error)}</span>
-        <button type="button" className="button secondary" onClick={retry}>Повторить вопрос</button>
-      </div>}
-      <form className="assistant-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-        <label className="sr-only" htmlFor="assistant-question">Вопрос ассистенту</label>
-        <textarea id="assistant-question" rows={2} value={draft} placeholder="Напишите вопрос" onChange={event => setDraft(event.target.value)} />
-        {busy
-          ? <button type="button" className="button secondary" onClick={() => { void stop(); }}><Square aria-hidden="true" />Остановить ответ</button>
-          : <button type="submit" className="button primary" disabled={waiting || !draft.trim()}><Send aria-hidden="true" />Отправить</button>}
-      </form>
-    </Modal>
-  </>;
+  function changeOpen(next: boolean) {
+    if (next) stickToBottom.current = true;
+    else void stop();
+    setOpen(next);
+  }
+
+  return <Dialog.Root modal={false} open={open} onOpenChange={changeOpen}>
+    <Dialog.Trigger type="button" className="button primary assistant-launcher" hidden={open}
+      aria-label="Чат с ассистентом">
+      <MessageCircle aria-hidden="true" />
+    </Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Content className="assistant-panel" onInteractOutside={event => event.preventDefault()}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          heading.current?.focus();
+        }}>
+        <header className="assistant-header">
+          <div>
+            <Dialog.Title ref={heading} tabIndex={-1}>Чат с ассистентом</Dialog.Title>
+            <Dialog.Description>{organization ? `${organization} · ${code}` : code}</Dialog.Description>
+          </div>
+          <Dialog.Close className="button icon-button" aria-label="Закрыть"><X aria-hidden="true" /></Dialog.Close>
+        </header>
+        <div className="assistant-log" ref={log} role="log" aria-label="История переписки" tabIndex={0} onScroll={event => {
+          const element = event.currentTarget;
+          stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
+        }}>
+          {messages.length === 0 && <div className="assistant-welcome">
+            <span className="assistant-avatar"><Bot aria-hidden="true" /></span>
+            <p>Здравствуйте! Задайте мне вопрос о документах или истории этого клиента.</p>
+          </div>}
+          {messages.map(message => {
+            const text = message.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
+            if (message.role === 'system') return null;
+            const asksQuestion = waiting && message.id === last?.id;
+            if (!text && !asksQuestion) return null;
+            const isUser = message.role === 'user';
+            return <div key={message.id} className={`assistant-message${isUser ? ' assistant-message-user' : ''}`}>
+              <strong>{isUser ? 'Вы' : 'Ассистент'}</strong>
+              {text && <p>{text}</p>}
+              {!isUser && <MessageReferences parts={message.parts} />}
+              {asksQuestion && (question
+                ? <InputForm key={clarification.toolCallId} requests={[question]} busy={busy} submitLabel="Продолжить"
+                  onSubmit={content => { void respond({ action: 'accept', content }); }} onCancel={() => { void respond({ action: 'cancel' }); }} />
+                : <div className="assistant-clarification-fallback">
+                  <p>Не удалось показать форму уточнения.</p>
+                  <button type="button" className="button secondary" disabled={busy} onClick={() => { void respond({ action: 'cancel' }); }}>Пропустить уточнение</button>
+                </div>)}
+            </div>;
+          })}
+        </div>
+        {busy && <p className="help-text assistant-status" role="status">Ассистент готовит ответ…</p>}
+        {error && <div className="feedback feedback-bad assistant-feedback">
+          <span role="alert">{chatFailure(error)}</span>
+          <button type="button" className="button secondary" onClick={retry}>Повторить вопрос</button>
+        </div>}
+        <form className="assistant-composer" onSubmit={event => { event.preventDefault(); send(); }}>
+          <label className="sr-only" htmlFor="assistant-question">Вопрос ассистенту</label>
+          <textarea id="assistant-question" rows={1} value={draft} placeholder="Напишите вопрос" onChange={event => setDraft(event.target.value)} />
+          {busy
+            ? <button type="button" className="button secondary" aria-label="Остановить ответ" onClick={() => { void stop(); }}><Square aria-hidden="true" /></button>
+            : <button type="submit" className="button primary" aria-label="Отправить" disabled={waiting || !draft.trim()}><Send aria-hidden="true" /></button>}
+        </form>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }

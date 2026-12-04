@@ -1,11 +1,15 @@
 'use client';
 
-import { CircleDot, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import Image from 'next/image';
 import { Dialog, Tabs } from 'radix-ui';
 import { useRef, type ReactNode } from 'react';
 
 export function Brand() {
-  return <span className="brand"><CircleDot size={18} aria-hidden="true" />Контур КЦР</span>;
+  return <span className="brand">
+    <Image className="brand-logo-light" src="/kontur-logo-black.svg" alt="Контур" width={628} height={176} />
+    <span className="brand-logo-dark" role="img" aria-label="Контур" />
+  </span>;
 }
 
 export function PageHeader({ title, description }: { title: string; description?: ReactNode }) {

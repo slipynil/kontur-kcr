@@ -24,7 +24,10 @@ it('streams a reply, keeps it when reopened, and isolates the next client', asyn
   expect(await dialog.findByText('Сколько документов осталось?')).toBeInTheDocument();
   expect(await dialog.findByText('Непереданных документов: 12 из 40.')).toBeInTheDocument();
   await dialog.findByRole('button', { name: 'Отправить' });
+  expect(screen.queryByRole('button', { name: 'Чат с ассистентом' })).not.toBeInTheDocument();
   fireEvent.click(dialog.getByRole('button', { name: 'Закрыть' }));
+  expect(screen.getByRole('button', { name: 'Чат с ассистентом' })).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(openChat().getByText('Непереданных документов: 12 из 40.')).toBeInTheDocument();
 
   view.rerender(<ClientAssistantChat key="B" code="B" />);

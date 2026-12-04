@@ -97,9 +97,9 @@ export function ClientDetails({ code, user, call }: { code: string; user: User; 
       <button type="button" className="button text-link" onClick={() => router.push('/')}><ArrowLeft aria-hidden="true" />К реестру</button>
       <div className="inline-actions">
         <button type="button" className="button text-link" onClick={refresh}><RefreshCw aria-hidden="true" />Обновить карточку</button>
-        {c && <ClientAssistantChat key={JSON.stringify([user.id, code])} code={code} organization={c.organization_name} />}
       </div>
     </div>
+    {c && <ClientAssistantChat key={JSON.stringify([user.id, code])} code={code} organization={c.organization_name} />}
     <Feedback {...card} />
     {!removeTarget && !publishOpen && <Feedback {...action} />}
     {c && <>

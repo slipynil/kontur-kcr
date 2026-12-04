@@ -86,7 +86,24 @@ h1, h2, h3 { color: var(--ink); }
 .muted { color: var(--muted); }
 .help-text { font-size: 12px; color: var(--muted); }
 .mono-data { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.brand { display: inline-flex; gap: 7px; align-items: center; flex-shrink: 0; font-size: 20px; color: var(--blue); font-weight: 650; white-space: nowrap; }
+.brand { display: inline-flex; align-items: center; flex-shrink: 0; }
+.brand-logo-light, .brand-logo-dark { width: 124px; }
+.brand-logo-light { height: auto; }
+.brand-logo-dark {
+  display: none;
+  aspect-ratio: 628 / 176;
+  background-color: var(--blue);
+  mask: url("/kontur-logo-white.svg") no-repeat center / contain;
+}
+@media (forced-colors: active) {
+  .brand-logo-dark { background-color: CanvasText; forced-color-adjust: none; }
+}
+:root[data-theme="dark"] .brand-logo-light { display: none; }
+:root[data-theme="dark"] .brand-logo-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .brand-logo-light { display: none; }
+  :root:not([data-theme]) .brand-logo-dark { display: block; }
+}
 .button, .nav-item, .theme-toggle {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-height: 40px; padding: 8px 14px; border: 1px solid transparent; border-radius: 6px;
@@ -320,7 +337,75 @@ textarea { resize: vertical; min-height: 86px; }
 .dialog-details dd { margin: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .card-top { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 9px; }
 .card-top .button { padding-inline: 4px; }
-.assistant-log { display: flex; flex-direction: column; gap: 12px; min-height: min(160px, 24dvh); max-height: min(380px, 43dvh); overflow-y: auto; padding: 4px 8px 4px 2px; overscroll-behavior: contain; }
+.assistant-launcher, .assistant-panel {
+  --chat-inset: 16px;
+  --chat-bottom: max(var(--chat-inset), env(safe-area-inset-bottom));
+  position: fixed;
+  right: max(var(--chat-inset), env(safe-area-inset-right));
+  bottom: var(--chat-bottom);
+  z-index: 29;
+}
+.button.assistant-launcher {
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: var(--shadow);
+}
+.button.assistant-launcher[hidden] { display: none; }
+.assistant-launcher svg { width: 24px; height: 24px; }
+.assistant-panel {
+  width: min(400px, calc(100% - max(var(--chat-inset), env(safe-area-inset-left)) - max(var(--chat-inset), env(safe-area-inset-right))));
+  height: min(620px, calc(100dvh - var(--chat-bottom) - max(var(--chat-inset), env(safe-area-inset-top))));
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+}
+.assistant-header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.assistant-header h2 { font-size: 15px; font-weight: 650; }
+.assistant-header p { color: var(--muted); font-size: 12px; }
+.assistant-log {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--table-head);
+  overscroll-behavior: contain;
+}
+.assistant-welcome {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  max-width: 280px;
+  margin: auto;
+  text-align: center;
+}
+.assistant-avatar {
+  display: grid;
+  place-items: center;
+  width: 80px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--blue);
+}
+.assistant-avatar svg { width: 36px; height: 36px; }
 .assistant-message { max-width: 95%; align-self: flex-start; background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 10px 13px; overflow-wrap: anywhere; }
 .assistant-message-user { align-self: flex-end; background: var(--accent); }
 .assistant-message strong { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
@@ -328,11 +413,18 @@ textarea { resize: vertical; min-height: 86px; }
 .assistant-references { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; font-size: 12px; color: var(--muted); }
 .assistant-references ul { margin: 0; padding-left: 18px; list-style: disc; }
 .assistant-clarification-fallback .button { margin-top: 8px; }
-.assistant-status { margin-top: 8px; }
-.assistant-feedback { align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.assistant-composer { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
-.assistant-composer textarea { flex: 1 1 240px; min-width: 0; max-height: 160px; resize: vertical; }
-.assistant-composer .button { margin-left: auto; }
+.assistant-status { margin: 8px 12px 0; }
+.assistant-feedback { align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 8px; }
+.assistant-composer {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.assistant-composer textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: vertical; }
+.assistant-composer .button { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 12px; }
 .tab-strip { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tab-strip [role="tab"] { background: var(--field); color: var(--muted); min-height: 37px; }
 .tab-strip [role="tab"][data-state="active"] { background: var(--accent); color: var(--blue); border-color: var(--blue); }
@@ -465,7 +557,7 @@ textarea { resize: vertical; min-height: 86px; }
 @media (max-width: 520px) {
   :root { --gutter: 14px; }
   .page-header { min-height: auto; padding-block: 18px 12px; flex-direction: column-reverse; gap: 8px; }
-  .page-header .brand { font-size: 15px; }
+  .page-header :is(.brand-logo-light, .brand-logo-dark) { width: 100px; }
   .metrics { --metrics-columns: 2; gap: 14px 0; }
   .metrics .stat-card:nth-child(odd) { padding-inline-start: 0; border-inline-start: 0; }
   .metrics:has(> :nth-child(3):last-child) .stat-card:nth-child(3) { border-inline-start: 1px solid var(--line); padding-inline-start: 12px; }
