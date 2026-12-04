@@ -1,6 +1,7 @@
 import { useChat } from '@ai-sdk/react';
 import { isStaticToolUIPart, type ToolUIPart, type UIMessage } from 'ai';
 import { Bot, MessageCircle, Send, Square, X } from 'lucide-react';
+import Markdown from 'markdown-to-jsx/react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { chatFailure, createChatTransport, inputTool } from '@/lib/assistant';
@@ -121,8 +122,17 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
             if (!text && !asksQuestion) return null;
             const isUser = message.role === 'user';
             return <div key={message.id} className={`assistant-message${isUser ? ' assistant-message-user' : ''}`}>
-              <strong>{isUser ? 'Вы' : 'Ассистент'}</strong>
-              {text && <p>{text}</p>}
+              <strong className="assistant-message-author">{isUser ? 'Вы' : 'Ассистент'}</strong>
+              {text && (isUser
+                ? <p className="assistant-message-text">{text}</p>
+                : <div className="assistant-markdown">
+                  <Markdown options={{
+                    forceBlock: true,
+                    wrapper: null,
+                    disableParsingRawHTML: true,
+                    overrides: { img: () => null },
+                  }}>{text}</Markdown>
+                </div>)}
               {!isUser && <MessageReferences parts={message.parts} />}
               {asksQuestion && (question
                 ? <InputForm key={clarification.toolCallId} requests={[question]} busy={busy} submitLabel="Продолжить"
