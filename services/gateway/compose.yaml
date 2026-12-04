@@ -46,6 +46,7 @@ services:
       IMPORT_API_ENDPOINT: ${IMPORT_API_ENDPOINT:-http://import-api:8000}
       OPERATOR_WORK_ENDPOINT: ${OPERATOR_WORK_ENDPOINT:-http://operator-work-service:8000}
       ASSISTANT_ENDPOINT: ${ASSISTANT_ENDPOINT:-http://assistant:8000}
+      CLIENT_HISTORY_ENDPOINT: ${CLIENT_HISTORY_ENDPOINT:-http://host.docker.internal:8005}
     depends_on:
       identity-db:
         condition: service_healthy

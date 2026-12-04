@@ -123,6 +123,7 @@ type testEnv struct {
 	operator  *upstreamSpy
 	importAPI *upstreamSpy
 	assistant *upstreamSpy
+	history   *upstreamSpy
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -174,6 +175,7 @@ func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
 	operatorServer, operatorSpy := startSpy()
 	importServer, importSpy := startSpy()
 	assistantServer, assistantSpy := startSpy()
+	historyServer, historySpy := startSpy()
 	if assistant != nil {
 		assistantServer = httptest.NewServer(assistant)
 		t.Cleanup(assistantServer.Close)
@@ -185,6 +187,7 @@ func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
 	cfg.Service.OperatorWorkEndpoint = operatorServer.URL
 	cfg.Service.ImportAPIEndpoint = importServer.URL
 	cfg.Service.AssistantEndpoint = assistantServer.URL
+	cfg.Service.ClientHistoryEndpoint = historyServer.URL
 	cfg.Service.JWTSecret = testJWTSecret
 	cfg.Service.JWTTTL = time.Hour
 	cfg.Service.CORSAllowedOrigins = []string{"http://localhost:3000"}
@@ -216,6 +219,7 @@ func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
 		operator:  operatorSpy,
 		importAPI: importSpy,
 		assistant: assistantSpy,
+		history:   historySpy,
 	}
 }
 
@@ -469,6 +473,14 @@ func TestProxyRoutingTable(t *testing.T) {
 			name: "assistant chat", method: http.MethodPost, target: "/api/v1/assistant/chat/6671-0042",
 			token: admin, wantCode: http.StatusOK, wantSpy: env.assistant, wantPath: "POST /internal/v1/assistant/chat/6671-0042",
 		},
+		{
+			name: "operator lists own assistant sessions", method: http.MethodGet, target: "/api/v1/clients/6671-0042/assistant/sessions?page_size=10",
+			token: operator, wantCode: http.StatusOK, wantSpy: env.history, wantPath: "GET /internal/v1/clients/6671-0042/assistant/sessions",
+		},
+		{
+			name: "admin reads own assistant session", method: http.MethodGet, target: "/api/v1/clients/6671-0042/assistant/sessions/22222222-2222-2222-2222-222222222222",
+			token: admin, wantCode: http.StatusOK, wantSpy: env.history, wantPath: "GET /internal/v1/clients/6671-0042/assistant/sessions/22222222-2222-2222-2222-222222222222",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -482,6 +494,20 @@ func TestProxyRoutingTable(t *testing.T) {
 				t.Fatalf("upstream got %v, want last %q", paths, tt.wantPath)
 			}
 		})
+	}
+}
+
+func TestAssistantSessionHistoryRejectsAnonymousAndHiddenClient(t *testing.T) {
+	env := newTestEnv(t)
+	target := "/api/v1/clients/HIDDEN/assistant/sessions"
+	if got := env.do(http.MethodGet, target, ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d, want 401", got.Code)
+	}
+	if got := env.do(http.MethodGet, target, env.login(t, "operator")); got.Code != http.StatusNotFound {
+		t.Fatalf("hidden client status = %d, want 404", got.Code)
+	}
+	if len(env.history.paths) != 0 {
+		t.Fatalf("history called for unauthorised request: %v", env.history.paths)
 	}
 }
 

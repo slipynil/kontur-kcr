@@ -6,6 +6,7 @@ import * as z from 'zod/v4';
 import { AgentSession, chatSchema, cleanText } from '../agent.js';
 import type { Config } from '../config.js';
 import { createModel } from '../provider.js';
+import { recordTurn } from '../session-history.js';
 import { identitySchema, ReadError } from '../upstreams.js';
 import { sendJson, type Route } from './server.js';
 
@@ -58,6 +59,9 @@ export function assistantRoutes(config: Config, mcpEndpoint: () => string, model
         const chat = operation === 'chat' ? chatSchema.safeParse(data) : undefined;
         const selection = operation === 'filter' ? querySchema.safeParse(data) : undefined;
         if (chat?.success === false || selection?.success === false) throw new HttpFailure(400, 'VALIDATION_ERROR', 'Некорректное тело запроса');
+        const save = chat?.success ? recordTurn(config.upstreams, identity.data, code!, chat.data) : undefined;
+        await save?.();
+        signal.throwIfAborted();
         session = new AgentSession(model ?? createModel(config.provider), signal);
         await session.connect(mcpEndpoint(), identity.data, code);
         if (operation === 'summary') { sendJson(res, 200, await session.summary(code!)); return; }
@@ -72,7 +76,7 @@ export function assistantRoutes(config: Config, mcpEndpoint: () => string, model
           } else sendJson(res, 200, result);
           return;
         }
-        if (!chat?.success) throw new HttpFailure(400, 'VALIDATION_ERROR', 'Некорректный диалог');
+        if (!chat?.success || !save) throw new HttpFailure(400, 'VALIDATION_ERROR', 'Некорректный диалог');
         const prepared = await session.prepareChat(chat.data);
         let iterator: AsyncIterator<string> | undefined;
         let first: IteratorResult<string> | undefined;
@@ -88,35 +92,47 @@ export function assistantRoutes(config: Config, mcpEndpoint: () => string, model
           'x-vercel-ai-ui-message-stream': 'v1', 'x-accel-buffering': 'no' });
         const write = (value: object | '[DONE]') => event(res, signal, value);
         const lastMessage = chat.data.messages.at(-1)!;
-        await write({ type: 'start', messageId: lastMessage.role === 'assistant' ? lastMessage.id : randomUUID() });
+        const messageId = lastMessage.role === 'assistant' ? lastMessage.id : randomUUID();
+        await write({ type: 'start', messageId });
         await write({ type: 'start-step' });
         if (prepared.input) {
           const toolCallId = randomUUID();
           await write({ type: 'tool-input-start', toolCallId, toolName: 'request_input' });
           await write({ type: 'tool-input-available', toolCallId, toolName: 'request_input', input: prepared.input });
+          await save({ id: messageId, role: 'assistant', parts: [
+            { type: 'tool-request_input', toolCallId, state: 'input-available', input: prepared.input },
+          ] });
         } else {
           const id = randomUUID();
           await write({ type: 'text-start', id });
           // Hold only a trailing word so vocabulary enforcement also covers words
           // split across provider chunks, without buffering the complete response.
           let pending = '';
+          const text: string[] = [];
+          const writeText = async (value: string) => {
+            const delta = cleanText(value);
+            text.push(delta);
+            await write({ type: 'text-delta', id, delta });
+          };
           let chunk = first!;
           try {
             while (!chunk.done) {
               pending += chunk.value;
               const end = pending.search(/\s+\S*$/u);
               if (end >= 0) {
-                await write({ type: 'text-delta', id, delta: cleanText(pending.slice(0, end + 1)) });
+                await writeText(pending.slice(0, end + 1));
                 pending = pending.slice(end + 1);
               }
               chunk = await iterator!.next();
             }
             if (session.streamFailure) throw session.streamFailure;
-            if (pending) await write({ type: 'text-delta', id, delta: cleanText(pending) });
+            if (pending) await writeText(pending);
           } catch (error) { streamError = error; }
           if (streamError) throw streamError;
           await write({ type: 'text-end', id });
-          await write({ type: 'data-event-references', data: session.references() });
+          const references = { type: 'data-event-references', data: session.references() };
+          await write(references);
+          await save({ id: messageId, role: 'assistant', parts: [{ type: 'text', text: text.join('') }, references] });
         }
         await write({ type: 'finish-step' });
         await write({ type: 'finish' });

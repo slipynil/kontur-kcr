@@ -14,6 +14,8 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from client_history.assistant_sessions import AssistantSessions
+from client_history.assistant_sessions import router as assistant_router
 from client_history.config import Settings
 from client_history.errors import HistoryError, unavailable
 from client_history.models import (
@@ -76,7 +78,9 @@ def create_app(
             )
             owned_clients.append(registry_client)
         app.state.engine = owned_engine
-        app.state.history = History(owned_engine, Names(gateway_client), Registry(registry_client))
+        clients = Registry(registry_client)
+        app.state.history = History(owned_engine, Names(gateway_client), clients)
+        app.state.assistant_sessions = AssistantSessions(owned_engine, clients)
         try:
             yield
         finally:
@@ -86,6 +90,7 @@ def create_app(
                 owned_engine.dispose()
 
     app = FastAPI(title="Client History API", lifespan=lifespan)
+    app.include_router(assistant_router)
 
     # Внутренний контур изолируется на уровне сети; проверку личности и роли
     # выполняет Gateway (ADR-0010), видимость клиента для оператора — тоже он (ADR-0014).

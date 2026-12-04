@@ -62,6 +62,7 @@ services:
       OPERATOR_WORK_ENDPOINT: http://operator-work:8000
       # Сетевой alias assistant у ai-assistent сохраняет адрес внутреннего контракта.
       ASSISTANT_ENDPOINT: http://assistant:8000
+      CLIENT_HISTORY_ENDPOINT: http://client-history:8000
     ports:
       - "${GATEWAY_HOST_PORT:-8080}:${GATEWAY_PORT:-8080}"
     depends_on:

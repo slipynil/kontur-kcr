@@ -84,6 +84,9 @@ paths:
         каждая строка `data:` несёт часть ответа в JSON, поток завершается маркером `data: [DONE]`.
 
 
+        Обработчик сохраняет запрос и завершённый ответ в Client History от имени пользователя из Gateway.
+
+
         Части потока: `text-start`, `text-delta`, `text-end` — текст ответа; `start-step`, `finish-step`, `finish` —
         границы шагов и сообщения; `tool-input-*` и `tool-output-available` — вызовы инструментов чтения и их
         результаты; `error` — ошибка.

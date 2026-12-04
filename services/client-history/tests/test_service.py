@@ -71,6 +71,7 @@ def test_migration_round_trip_and_readiness(database):
             "alembic_version",
             "history_events",
             "history_cleanup_operations",
+            "assistant_sessions",
         }
         command.downgrade(config, "base")
         assert client.get("/health/ready").status_code == 503

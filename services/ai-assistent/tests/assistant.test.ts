@@ -16,6 +16,7 @@ let base: string;
 let mode: string;
 let generations: unknown[];
 let modelCalls: Record<string, unknown>[];
+let writes: { path: string; user: string | string[] | undefined; role: string | string[] | undefined; body: Record<string, unknown> }[];
 let reads: { path: string; role: string | string[] | undefined; user: string | string[] | undefined }[];
 let providerConfigured: boolean;
 let finishStream: (() => void) | undefined;
@@ -24,7 +25,7 @@ let providerFinished: Promise<void>;
 let resolveProvider: () => void;
 
 beforeEach(async () => {
-  mode = ''; generations = []; modelCalls = []; reads = []; providerConfigured = true;
+  mode = ''; generations = []; modelCalls = []; reads = []; writes = []; providerConfigured = true;
   finishStream = undefined; providerClosed = false;
   providerFinished = new Promise<void>(resolve => { resolveProvider = resolve; });
   mock = createServer(async (req, res) => {
@@ -51,6 +52,13 @@ beforeEach(async () => {
           message: { role: 'assistant', content: toolCalls ? null : typeof value === 'string' ? value : JSON.stringify(value), ...toolCalls },
           finish_reason: toolCalls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }));
       }
+      return;
+    }
+    if (req.method === 'PUT' && req.url?.startsWith('/internal/v1/assistant/sessions/turns/')) {
+      writes.push({ path: req.url, role: req.headers['x-user-role'], user: req.headers['x-user-id'], body: JSON.parse(raw) });
+      if (mode === 'missing') { res.writeHead(404).end('{}'); return; }
+      if (mode === 'history-error' || (mode === 'history-finish-error' && writes.length > 1)) { res.writeHead(503).end(); return; }
+      res.writeHead(204).end();
       return;
     }
     reads.push({ path: req.url!, role: req.headers['x-user-role'], user: req.headers['x-user-id'] });
@@ -134,6 +142,11 @@ it('streams UI messages and current references instead of trusting browser tool 
   expect(text).toContain('data-event-references');
   expect(text).toContain(eventId);
   expect(text).toContain('[DONE]');
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toMatchObject({ user: userId, role: 'OPERATOR', body: { kcr_code: code, input: messages[0] } });
+  expect(writes[0]?.body).not.toHaveProperty('response');
+  expect(writes[1]).toMatchObject({ path: writes[0]?.path, body: { session_key: writes[0]?.body.session_key,
+    response: { role: 'assistant', parts: [{ type: 'text', text: 'Непереданных документов: 3.' }, { type: 'data-event-references' }] } } });
 });
 
 it.each(['accept', 'decline', 'cancel'] as const)('pauses MCP input required and resumes with %s on a fresh request', async action => {
@@ -154,9 +167,12 @@ it.each(['accept', 'decline', 'cancel'] as const)('pauses MCP input required and
   expect(replyText).toContain('"messageId":"a1"');
   expect(replyText).toContain('[DONE]');
   expect(reads.some(read => read.path.includes('snapshots/history'))).toBe(action === 'accept');
+  expect(writes).toHaveLength(4);
+  expect(writes[0]?.path).not.toBe(writes[2]?.path);
+  expect(writes[2]?.body.session_key).toBe(writes[0]?.body.session_key);
 });
 
-it.each(['missing', 'upstream-error', 'provider-error'])('returns safe errors for %s before starting chat streaming', async failure => {
+it.each(['missing', 'upstream-error', 'provider-error', 'history-error'])('returns safe errors for %s before starting chat streaming', async failure => {
   mode = failure;
   await start();
   const response = await post(`/chat/${code}`, { messages });
@@ -203,4 +219,16 @@ it('reports a safe stream error instead of a successful final answer when the pr
   const text = await response.text();
   expect(text).toContain('ASSISTANT_UNAVAILABLE');
   expect(text).not.toContain('broken');
+  expect(writes).toHaveLength(1);
+});
+
+it('does not confirm a chat answer when Client History cannot save it', async () => {
+  mode = 'history-finish-error';
+  await start();
+  const response = await post(`/chat/${code}`, { messages }, 'ADMIN');
+  const text = await response.text();
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.role).toBe('ADMIN');
+  expect(text).toContain('ASSISTANT_UNAVAILABLE');
+  expect(text).not.toContain('"type":"finish"');
 });

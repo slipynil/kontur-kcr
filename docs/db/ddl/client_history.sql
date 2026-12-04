@@ -49,3 +49,20 @@ CREATE TABLE history_cleanup_operations (
 );
 
 COMMENT ON TABLE history_cleanup_operations IS 'Выполненные команды очистки (ADR-0020). Запись фиксируется той же транзакцией, что и удаление, и хранит только метаданные.';
+
+-- Сессии ИИ-чата (spec.md §2.12, ADR-0023).
+CREATE TABLE assistant_sessions (
+    id          UUID        PRIMARY KEY,
+    user_id     UUID        NOT NULL,
+    user_role   TEXT        NOT NULL CHECK (user_role IN ('ADMIN', 'OPERATOR')),
+    kcr_code    TEXT        NOT NULL,
+    session_key TEXT        NOT NULL CHECK (session_key ~ '^[0-9a-f]{64}$'),
+    turns       JSONB       NOT NULL DEFAULT '[]'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_assistant_sessions_key UNIQUE (kcr_code, user_id, session_key),
+    CONSTRAINT ck_assistant_sessions_turns CHECK (jsonb_typeof(turns) = 'array')
+);
+
+CREATE INDEX idx_assistant_sessions_owner ON assistant_sessions
+    (kcr_code, user_id, updated_at DESC, id DESC);

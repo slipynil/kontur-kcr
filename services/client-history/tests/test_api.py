@@ -7,7 +7,7 @@ from conftest import sample, upstream
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
-from client_history.api import create_app
+from client_history.api import create_app, schema_head
 from client_history.config import Settings
 
 
@@ -107,6 +107,45 @@ def test_list_returns_the_chronicle(client):
     assert body["items"][0]["payload"] == {}
 
 
+def test_assistant_sessions_are_private_and_retain_ordered_turns(client):
+    headers = {"X-User-Id": str(uuid4()), "X-User-Role": "OPERATOR"}
+    other_owner = {"X-User-Id": str(uuid4()), "X-User-Role": "ADMIN"}
+    sessions = "/internal/v1/clients/A%2FB/assistant/sessions"
+    first = f"/internal/v1/assistant/sessions/turns/{uuid4()}"
+    second = f"/internal/v1/assistant/sessions/turns/{uuid4()}"
+    question = {"id": "u1", "role": "user", "parts": [{"type": "text", "text": "Квартал?"}]}
+    answer = {"id": "a1", "role": "assistant", "parts": [{"type": "text", "text": "2026_Q4"}]}
+    payload = {"kcr_code": "A/B", "session_key": "a" * 64, "input": question}
+    followup = payload | {"input": question | {"id": "u2"}}
+
+    assert client.put(first, json=payload, headers=headers).status_code == 204
+    assert client.put(second, json=followup, headers=headers).status_code == 204
+    result = client.put(first, json=payload | {"response": answer}, headers=headers)
+    assert result.status_code == 204
+    assert client.put(first, json=payload, headers=headers).status_code == 204
+    changed = payload | {"response": answer | {"id": "different"}}
+    assert client.put(first, json=changed, headers=headers).status_code == 409
+
+    page = client.get(sessions, headers=headers).json()
+    assert page["total"] == 1
+    assert "turns" not in page["items"][0]
+    detail = f"{sessions}/{page['items'][0]['id']}"
+    result = client.get(detail, headers=headers).json()
+    assert [(turn["input"], turn["response"]) for turn in result["turns"]] == [
+        (question, answer),
+        (followup["input"], None),
+    ]
+    assert client.get(sessions, headers=other_owner).json()["items"] == []
+    assert client.get(detail, headers=other_owner).status_code == 404
+    assert client.get(detail).status_code == 403
+
+    command = {"operation_id": str(uuid4()), "kcr_code": "A/B", "scope": "CLIENT"}
+    assert client.post("/internal/v1/history/cleanup", json=command).status_code == 200
+    assert client.get(detail, headers=headers).status_code == 404
+    result = client.put(second, json=followup | {"response": answer}, headers=headers)
+    assert result.status_code == 404
+
+
 @pytest.mark.parametrize(
     "query",
     ["page=0", "page_size=0", "page_size=101", "work_quarter=2026_Q5"],
@@ -160,7 +199,7 @@ def test_an_unavailable_database_answers_503(method, path, body):
 
 
 def test_health_with_a_stub_engine():
-    engine = FakeEngine(["0001_client_history"])
+    engine = FakeEngine([schema_head()])
     settings = Settings("postgresql+psycopg://user:private_password@localhost/db")
     with TestClient(create_app(settings, engine=engine)) as client:
         assert client.get("/health/live").json() == {"status": "ok"}

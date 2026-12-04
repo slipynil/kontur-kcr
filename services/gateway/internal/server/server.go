@@ -43,6 +43,7 @@ func New(deps Deps) (http.Handler, error) {
 		cfg.ImportAPIEndpoint,
 		cfg.OperatorWorkEndpoint,
 		cfg.AssistantEndpoint,
+		cfg.ClientHistoryEndpoint,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("init upstreams: %w", err)
@@ -124,6 +125,9 @@ func New(deps Deps) (http.Handler, error) {
 				r.Post("/clients/{kcr_code}/events", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceOperatorWork)))
 				r.Get("/assistant/summary/{kcr_code}", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceAssistant)))
 				r.Post("/assistant/chat/{kcr_code}", cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceAssistant)))
+				sessionHistory := cardAggregator.VisibleClient(upstreams.HandlerFunc(proxy.ServiceClientHistory))
+				r.Get("/clients/{kcr_code}/assistant/sessions", sessionHistory)
+				r.Get("/clients/{kcr_code}/assistant/sessions/{session_id}", sessionHistory)
 			})
 
 			// Рабочие действия оператора — только OPERATOR.
