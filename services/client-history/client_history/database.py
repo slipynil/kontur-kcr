@@ -52,6 +52,19 @@ class HistoryCleanupRow(Base):
     )
 
 
+class AssistantSessionRow(Base):
+    __tablename__ = "assistant_sessions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID]
+    user_role: Mapped[str] = mapped_column(Text)
+    kcr_code: Mapped[str] = mapped_column(Text)
+    session_key: Mapped[str] = mapped_column(Text)
+    turns: Mapped[list[dict]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 def row_values(source: Source, event: HistoryEventBase, fingerprint: str) -> dict:
     payload = event.payload
     return {

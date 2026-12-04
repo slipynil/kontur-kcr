@@ -28,6 +28,8 @@ tags:
   description: Чтение хроники клиента.
 - name: Cleanup
   description: Очистка хроники вместе с данными клиента.
+- name: Assistant
+  description: Сессии чата с ИИ-помощником.
 paths:
   /history/events:
     post:
@@ -80,7 +82,7 @@ paths:
       summary: Очистить хронику клиента
       description: |
         Operator Work передаёт команду в одной транзакции со своим удалением — с теми же ID
-        событий и циклов, что удалены у него. `CLIENT` удаляет все записи клиента,
+        событий и циклов, что удалены у него. `CLIENT` удаляет все записи и сессии чата клиента,
         `TARGETED` — записи из `event_ids` и записи циклов из `cycle_ids`.
         Удаление и запись результата выполняются одной транзакцией. Повтор с тем же
         `operation_id` и содержимым возвращает сохранённый результат и не затрагивает записи,
@@ -150,8 +152,158 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /clients/{kcr_code}/assistant/sessions:
+    get:
+      tags: [Assistant]
+      operationId: listAssistantSessions
+      summary: Получить список своих сессий чата
+      description: Сессии от новых к старым по времени последней записи, затем по ID.
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - $ref: '#/components/parameters/HistoryUserId'
+      - $ref: '#/components/parameters/HistoryUserRole'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница сессий владельца.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionPage'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Карточка клиента недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /clients/{kcr_code}/assistant/sessions/{session_id}:
+    get:
+      tags: [Assistant]
+      operationId: getAssistantSession
+      summary: Прочитать свою сессию чата
+      description: Запросы и сохранённые ответы в порядке приёма.
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - $ref: '#/components/parameters/HistoryUserId'
+      - $ref: '#/components/parameters/HistoryUserRole'
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Содержимое сессии.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionDetail'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Карточка недоступна или сессия владельца не найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /assistant/sessions/turns/{turn_id}:
+    put:
+      tags: [Assistant]
+      operationId: saveAssistantTurn
+      summary: Сохранить запрос чата или его ответ
+      description: Повтор запроса с тем же содержимым идемпотентен. Ответ дополняет ранее записанный запрос; конфликт содержимого даёт 409.
+      parameters:
+      - $ref: '#/components/parameters/HistoryUserId'
+      - $ref: '#/components/parameters/HistoryUserRole'
+      - name: turn_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantTurnWrite'
+      responses:
+        '204':
+          description: Запрос или ответ сохранён.
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Клиент или ранее сохранённый запрос не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Этот ID запроса уже сохранён с другим содержимым.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные данные запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Client History или Clients Service временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   parameters:
+    HistoryUserId:
+      name: X-User-Id
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+    HistoryUserRole:
+      name: X-User-Role
+      in: header
+      required: true
+      schema: { type: string, enum: [ADMIN, OPERATOR] }
     KcrCode:
       name: kcr_code
       in: path
@@ -185,6 +337,77 @@ components:
         maximum: 100
         default: 20
   schemas:
+    AssistantMessage:
+      type: object
+      required: [id, role, parts]
+      properties:
+        id: { type: string, minLength: 1 }
+        role: { type: string, enum: [user, assistant] }
+        parts:
+          type: array
+          minItems: 1
+          items: { type: object, additionalProperties: true }
+    AssistantReply:
+      allOf:
+      - $ref: '#/components/schemas/AssistantMessage'
+      - type: object
+        properties:
+          role: { const: assistant }
+    AssistantTurn:
+      type: object
+      required: [id, input, response]
+      properties:
+        id: { type: string, format: uuid }
+        input:
+          $ref: '#/components/schemas/AssistantMessage'
+        response:
+          description: Завершённый ответ или уточнение. Для прерванного запроса значение равно null.
+          oneOf:
+          - $ref: '#/components/schemas/AssistantReply'
+          - type: 'null'
+    AssistantSession:
+      type: object
+      required: [id, kcr_code, user_role, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        kcr_code: { type: string }
+        user_role: { type: string, enum: [ADMIN, OPERATOR] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AssistantSessionDetail:
+      allOf:
+      - $ref: '#/components/schemas/AssistantSession'
+      - type: object
+        required: [turns]
+        properties:
+          turns:
+            type: array
+            items:
+              $ref: '#/components/schemas/AssistantTurn'
+    AssistantSessionPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantSession'
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+    AssistantTurnWrite:
+      type: object
+      additionalProperties: false
+      required: [kcr_code, session_key, input]
+      properties:
+        kcr_code: { type: string }
+        session_key: { type: string, pattern: '^[0-9a-f]{64}$' }
+        input:
+          $ref: '#/components/schemas/AssistantMessage'
+        response:
+          oneOf:
+          - $ref: '#/components/schemas/AssistantReply'
+          - type: 'null'
     Error:
       type: object
       required:

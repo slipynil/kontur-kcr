@@ -942,6 +942,10 @@ paths:
         повторяет вызов инструмента с ответом. При `decline` и `cancel` ассистент отвечает без недостающих данных.
 
 
+        Client History сохраняет запрос до генерации и завершённый ответ до маркера `finish`. Владелец может
+        прочитать сохранённый диалог через API сессий карточки клиента.
+
+
         Ответ основан только на фактах сервиса; при нехватке данных ассистент прямо сообщает об этом. Удалённые
         данные исключаются из контекста.'
       x-roles:
@@ -991,6 +995,107 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/clients/{kcr_code}/assistant/sessions:
+    get:
+      tags: [Assistant]
+      operationId: listAssistantSessions
+      summary: Получить список своих сессий чата
+      description: Сессии от новых к старым по времени последней записи, затем по ID.
+      x-roles: [ADMIN, OPERATOR]
+      x-operator-visibility: current-published
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница сессий владельца.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionPage'
+        '401':
+          description: Требуется авторизация.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Карточка клиента недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/clients/{kcr_code}/assistant/sessions/{session_id}:
+    get:
+      tags: [Assistant]
+      operationId: getAssistantSession
+      summary: Прочитать свою сессию чата
+      description: Запросы и сохранённые ответы в порядке приёма.
+      x-roles: [ADMIN, OPERATOR]
+      x-operator-visibility: current-published
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Содержимое сессии.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionDetail'
+        '401':
+          description: Требуется авторизация.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Карточка недоступна или сессия владельца не найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/v1/imports:
     post:
       tags:
@@ -1222,6 +1327,64 @@ components:
             code: VALIDATION_ERROR
             message: Некорректные параметры запроса
   schemas:
+    AssistantMessage:
+      type: object
+      required: [id, role, parts]
+      properties:
+        id: { type: string, minLength: 1 }
+        role: { type: string, enum: [user, assistant] }
+        parts:
+          type: array
+          minItems: 1
+          items: { type: object, additionalProperties: true }
+    AssistantReply:
+      allOf:
+      - $ref: '#/components/schemas/AssistantMessage'
+      - type: object
+        properties:
+          role: { const: assistant }
+    AssistantTurn:
+      type: object
+      required: [id, input, response]
+      properties:
+        id: { type: string, format: uuid }
+        input:
+          $ref: '#/components/schemas/AssistantMessage'
+        response:
+          description: Завершённый ответ или уточнение. Для прерванного запроса значение равно null.
+          oneOf:
+          - $ref: '#/components/schemas/AssistantReply'
+          - type: 'null'
+    AssistantSession:
+      type: object
+      required: [id, kcr_code, user_role, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        kcr_code: { type: string }
+        user_role: { type: string, enum: [ADMIN, OPERATOR] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AssistantSessionDetail:
+      allOf:
+      - $ref: '#/components/schemas/AssistantSession'
+      - type: object
+        required: [turns]
+        properties:
+          turns:
+            type: array
+            items:
+              $ref: '#/components/schemas/AssistantTurn'
+    AssistantSessionPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantSession'
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
     Error:
       type: object
       description: Единый формат ошибок для всех эндпоинтов.

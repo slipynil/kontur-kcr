@@ -4,7 +4,13 @@ from sqlalchemy import Connection, Engine, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from client_history.database import HistoryCleanupRow, HistoryEventRow, row_values, to_event
+from client_history.database import (
+    AssistantSessionRow,
+    HistoryCleanupRow,
+    HistoryEventRow,
+    row_values,
+    to_event,
+)
 from client_history.errors import HistoryError, unavailable
 from client_history.models import (
     CleanupScope,
@@ -146,6 +152,9 @@ class History:
     @staticmethod
     def _delete(connection: Connection, command: HistoryCleanupRequest) -> int:
         if command.scope is CleanupScope.CLIENT:
+            connection.execute(
+                delete(AssistantSessionRow).where(AssistantSessionRow.kcr_code == command.kcr_code)
+            )
             statement = delete(HistoryEventRow).where(HistoryEventRow.kcr_code == command.kcr_code)
         else:
             targets = []

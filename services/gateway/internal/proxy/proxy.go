@@ -21,10 +21,11 @@ import (
 
 // Имена внутренних сервисов.
 const (
-	ServiceClients      = "clients"
-	ServiceImport       = "import"
-	ServiceOperatorWork = "operator-work"
-	ServiceAssistant    = "assistant"
+	ServiceClients       = "clients"
+	ServiceImport        = "import"
+	ServiceOperatorWork  = "operator-work"
+	ServiceAssistant     = "assistant"
+	ServiceClientHistory = "client-history"
 )
 
 // Заголовки идентичности для внутренних сервисов; Gateway проставляет их сам
@@ -61,13 +62,14 @@ type Upstreams struct {
 func New(
 	log *slog.Logger,
 	timeout time.Duration,
-	clientsURL, importURL, operatorWorkURL, assistantURL string,
+	clientsURL, importURL, operatorWorkURL, assistantURL, clientHistoryURL string,
 ) (*Upstreams, error) {
 	services := map[string]string{
-		ServiceClients:      clientsURL,
-		ServiceImport:       importURL,
-		ServiceOperatorWork: operatorWorkURL,
-		ServiceAssistant:    assistantURL,
+		ServiceClients:       clientsURL,
+		ServiceImport:        importURL,
+		ServiceOperatorWork:  operatorWorkURL,
+		ServiceAssistant:     assistantURL,
+		ServiceClientHistory: clientHistoryURL,
 	}
 	transport := &http.Transport{
 		Proxy: nil,
