@@ -253,8 +253,9 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
           {admin && <td><input type="checkbox" aria-label={`Выбрать ${client.kcr_code}`} checked={selection.has(client.kcr_code)}
             disabled={selectionDisabled} onChange={event => updateSelection([client.kcr_code], event.target.checked)} /></td>}
           <td><button type="button" className="text-link" onClick={() => showClient(client.kcr_code)}>{client.kcr_code}</button></td>
-          <td><div className="client-identity"><span className="monogram" aria-hidden="true">{client.organization_name?.trim().charAt(0).toUpperCase() || 'К'}</span>
-            <div><strong>{client.organization_name ?? 'Нет названия'}</strong><small>{client.inn ? `ИНН ${client.inn}` : 'ИНН не указан'}</small></div>
+          <td><div className="client-identity">
+            <strong>{client.organization_name ?? 'Нет названия'}</strong>
+            <small>{client.inn ? `ИНН ${client.inn}` : 'ИНН не указан'}</small>
           </div></td>
           <td>{client.quarter_summary?.unsubmitted_documents ?? '—'} / {client.quarter_summary?.total_documents ?? '—'}</td>
           <td>{client.outstanding_documents ?? '—'}</td>

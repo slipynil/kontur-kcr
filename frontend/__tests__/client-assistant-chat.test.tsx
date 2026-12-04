@@ -49,6 +49,29 @@ it('retries the same question after a failed request', async () => {
   expect(JSON.parse(retry.body)).toEqual(JSON.parse(first.body));
 });
 
+it('formats streamed assistant Markdown and displays the question as typed', async () => {
+  const [start, textStart, , , textEnd, finish] = answerChunks;
+  (fetch as jest.Mock).mockResolvedValueOnce(sseResponse(
+    start,
+    textStart,
+    { type: 'text-delta', id: 'text-1', delta: 'По клиенту:\n\n- **Непереданные ' },
+    { type: 'text-delta', id: 'text-1', delta: 'документы:** 0 из 70.\n- Этап: `POOL`.\n\n<img src="/unexpected.png">\n\n![Изображение](/unexpected.png)' },
+    textEnd,
+    finish,
+  ));
+  render(<ClientAssistantChat code="A" />);
+  const dialog = openChat();
+  ask(dialog, '**Какой этап?**');
+
+  const list = await dialog.findByRole('list');
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(list).getByText('Непереданные документы:').tagName).toBe('STRONG');
+  expect(within(list).getByText('POOL').tagName).toBe('CODE');
+  expect(dialog.getByText('**Какой этап?**')).toBeInTheDocument();
+  await dialog.findByRole('button', { name: 'Отправить' });
+  expect(dialog.queryByRole('img')).not.toBeInTheDocument();
+});
+
 it('aborts the request when the chat is closed', async () => {
   (fetch as jest.Mock).mockImplementation((_input, init: RequestInit) => new Promise((_, reject) => {
     init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
