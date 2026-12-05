@@ -14,7 +14,7 @@ import { StructuredDetails } from './structured-details';
 
 type RemoveTarget = { quarter?: string; href: string };
 
-export function ClientDetails({ code, user, call }: { code: string; user: User; call: boolean }) {
+export function ClientDetails({ code, user, call, initialQuarter = '' }: { code: string; user: User; call: boolean; initialQuarter?: string }) {
   const router = useRouter();
   const admin = user.role === 'ADMIN';
   const base = `/clients/${encodeURIComponent(code)}`;
@@ -24,8 +24,8 @@ export function ClientDetails({ code, user, call }: { code: string; user: User; 
   const [eventQuarter, setEventQuarter] = useState('');
   const [eventQuarterDraft, setEventQuarterDraft] = useState('');
   const [historyPage, setHistoryPage] = useState(1);
-  const [quarter, setQuarter] = useState('');
-  const [quarterDraft, setQuarterDraft] = useState('');
+  const [quarter, setQuarter] = useState(initialQuarter);
+  const [quarterDraft, setQuarterDraft] = useState(initialQuarter);
   const [publishQuarter, setPublishQuarter] = useState('');
   const [publishOpen, setPublishOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null);
@@ -149,6 +149,7 @@ export function ClientDetails({ code, user, call }: { code: string; user: User; 
             </section>
             <section className="dynamics-panel">
               <h2>Динамика документов</h2>
+              <p className="help-text">Остатки за выбранный и предыдущий исходные кварталы.</p>
               <form className="inline-form" onSubmit={event => { event.preventDefault(); setQuarter(quarterDraft); }}>
                 <QuarterInput label="Квартал сравнения" value={quarterDraft} onChange={setQuarterDraft} />
                 <button className="button secondary">Показать динамику</button>
