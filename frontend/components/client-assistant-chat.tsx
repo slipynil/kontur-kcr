@@ -3,10 +3,11 @@ import { isStaticToolUIPart, type ToolUIPart, type UIMessage } from 'ai';
 import { Bot, MessageCircle, Send, Square, X } from 'lucide-react';
 import Markdown from 'markdown-to-jsx/react';
 import { Dialog } from 'radix-ui';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { chatFailure, createChatTransport, inputTool } from '@/lib/assistant';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { chatFailure, createChatTransport, inputTool, requestFailure } from '@/lib/assistant';
+import { listAssistantSessions, readAssistantSession, type AssistantSession, type AssistantSessionPage } from '@/lib/assistant-sessions';
 import type { InputResponse } from '@/lib/contracts';
-import { displayDate, quarterName, quarterPattern } from './api-ui';
+import { businessTime, displayDate, Feedback, quarterName, quarterPattern } from './api-ui';
 import { InputForm, readInputRequest } from './input-form';
 
 function MessageReferences({ parts }: { parts: UIMessage['parts'] }) {
@@ -30,14 +31,31 @@ function MessageReferences({ parts }: { parts: UIMessage['parts'] }) {
 
 export function ClientAssistantChat({ code, organization }: { code: string; organization?: string | null }) {
   const transport = useMemo(() => createChatTransport(code), [code]);
-  const { messages, setMessages, sendMessage, addToolOutput, regenerate, stop, status, error } = useChat({ transport });
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const [history, setHistory] = useState<AssistantSessionPage>();
+  const [activeSession, setActiveSession] = useState<AssistantSession>();
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string>();
+  const historyRequest = useRef<AbortController | null>(null);
+  const sessionPickerId = useId();
+  const { messages, setMessages, sendMessage, addToolOutput, regenerate, stop, clearError, status, error } = useChat({
+    transport,
+    onFinish: ({ isAbort, isDisconnect, isError }) => {
+      if (open && !isAbort && !isDisconnect && !isError && !historyRequest.current) {
+        void loadHistory(async signal => {
+          const page = await listAssistantSessions(code, 1, signal);
+          if (!signal.aborted) setHistory(page);
+        });
+      }
+    },
+  });
   const log = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const stickToBottom = useRef(true);
   const sendingClarification = useRef(false);
   const busy = status === 'submitted' || status === 'streaming';
+  const sessionControlsDisabled = busy || historyLoading;
   const last = messages.at(-1);
   const clarification = last?.role === 'assistant' ? last.parts.findLast((part): part is ToolUIPart =>
     isStaticToolUIPart(part) && part.type === `tool-${inputTool}`) : undefined;
@@ -45,6 +63,7 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
   const question = waiting ? readInputRequest(clarification.input) : null;
 
   useEffect(() => () => { void stop(); }, [stop]);
+  useEffect(() => () => { historyRequest.current?.abort(); }, []);
 
   useEffect(() => {
     const element = log.current;
@@ -53,14 +72,14 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
 
   function send() {
     const text = draft.trim();
-    if (!text || busy || waiting || sendingClarification.current) return;
+    if (!text || sessionControlsDisabled || waiting || sendingClarification.current) return;
     stickToBottom.current = true;
     setDraft('');
     void sendMessage({ text });
   }
 
   async function respond(output: InputResponse) {
-    if (!waiting || busy || sendingClarification.current) return;
+    if (!waiting || sessionControlsDisabled || sendingClarification.current) return;
     sendingClarification.current = true;
     stickToBottom.current = true;
     try {
@@ -83,11 +102,70 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
     }
   }
 
+  async function loadHistory(load: (signal: AbortSignal) => Promise<void>) {
+    historyRequest.current?.abort();
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    setHistoryLoading(true);
+    setHistoryError(undefined);
+    try {
+      await load(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) setHistoryError(requestFailure(error, 'Не удалось загрузить историю чата'));
+    } finally {
+      if (historyRequest.current === controller) {
+        historyRequest.current = null;
+        setHistoryLoading(false);
+      }
+    }
+  }
+
+  function showSession(session?: AssistantSession, restored: UIMessage[] = []) {
+    stickToBottom.current = true;
+    setActiveSession(session);
+    setMessages(restored);
+    setDraft('');
+    clearError();
+  }
+
+  async function restoreSession(id: string, signal: AbortSignal) {
+    const { session, messages } = await readAssistantSession(code, id, signal);
+    if (!signal.aborted) showSession(session, messages);
+  }
+
+  function loadLatest() {
+    return loadHistory(async signal => {
+      const page = await listAssistantSessions(code, 1, signal);
+      if (signal.aborted) return;
+      setHistory(page);
+      const latest = page.items[0];
+      if (latest) await restoreSession(latest.id, signal);
+      else showSession();
+    });
+  }
+
+  function loadOlder() {
+    if (!history) return;
+    void loadHistory(async signal => {
+      const page = await listAssistantSessions(code, history.page + 1, signal);
+      if (signal.aborted) return;
+      const known = new Set(history.items.map(session => session.id));
+      setHistory({ ...page, items: [...history.items, ...page.items.filter(session => !known.has(session.id))] });
+    });
+  }
+
   function changeOpen(next: boolean) {
-    if (next) stickToBottom.current = true;
-    else void stop();
+    if (next) {
+      stickToBottom.current = true;
+      void loadLatest();
+    } else {
+      historyRequest.current?.abort();
+      void stop();
+    }
     setOpen(next);
   }
+
+  const items = history?.items ?? [];
 
   return <Dialog.Root modal={false} open={open} onOpenChange={changeOpen}>
     <Dialog.Trigger type="button" className="button primary assistant-launcher" hidden={open}
@@ -107,11 +185,34 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
           </div>
           <Dialog.Close className="button icon-button" aria-label="Закрыть"><X aria-hidden="true" /></Dialog.Close>
         </header>
+        <div className="assistant-sessions">
+          <label htmlFor={sessionPickerId}>Сессия</label>
+          <div className="assistant-session-controls">
+            <select id={sessionPickerId} value={activeSession?.id ?? ''} disabled={sessionControlsDisabled || !items.length}
+              onChange={event => {
+                const id = event.target.value;
+                if (id) void loadHistory(signal => restoreSession(id, signal));
+              }}>
+              <option value="" disabled>{messages.length ? 'Текущий диалог' : 'Новый диалог'}</option>
+              {activeSession && !items.some(item => item.id === activeSession.id) &&
+                <option value={activeSession.id}>{businessTime(activeSession.created_at)}</option>}
+              {items.map(item => <option key={item.id} value={item.id}>{businessTime(item.created_at)}</option>)}
+            </select>
+            <button type="button" className="button secondary" disabled={sessionControlsDisabled}
+              onClick={() => showSession()}>Новая сессия</button>
+          </div>
+          {history && history.page * history.page_size < history.total &&
+            <button type="button" className="button text-link" disabled={sessionControlsDisabled}
+              onClick={loadOlder}>Показать более ранние сессии</button>}
+          <Feedback loading={historyLoading} loadingText="Загрузка истории чата…" error={historyError} />
+          {historyError && <button type="button" className="button text-link" disabled={sessionControlsDisabled}
+            onClick={() => { void loadLatest(); }}>Загрузить последнюю сессию</button>}
+        </div>
         <div className="assistant-log" ref={log} role="log" aria-label="История переписки" tabIndex={0} onScroll={event => {
           const element = event.currentTarget;
           stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
         }}>
-          {messages.length === 0 && <div className="assistant-welcome">
+          {messages.length === 0 && !historyLoading && <div className="assistant-welcome">
             <span className="assistant-avatar"><Bot aria-hidden="true" /></span>
             <p>Здравствуйте! Задайте мне вопрос о документах или истории этого клиента.</p>
           </div>}
@@ -135,11 +236,11 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
                 </div>)}
               {!isUser && <MessageReferences parts={message.parts} />}
               {asksQuestion && (question
-                ? <InputForm key={clarification.toolCallId} requests={[question]} busy={busy} submitLabel="Продолжить"
+                ? <InputForm key={clarification.toolCallId} requests={[question]} busy={sessionControlsDisabled} submitLabel="Продолжить"
                   onSubmit={content => { void respond({ action: 'accept', content }); }} onCancel={() => { void respond({ action: 'cancel' }); }} />
                 : <div className="assistant-clarification-fallback">
                   <p>Не удалось показать форму уточнения.</p>
-                  <button type="button" className="button secondary" disabled={busy} onClick={() => { void respond({ action: 'cancel' }); }}>Пропустить уточнение</button>
+                  <button type="button" className="button secondary" disabled={sessionControlsDisabled} onClick={() => { void respond({ action: 'cancel' }); }}>Пропустить уточнение</button>
                 </div>)}
             </div>;
           })}
@@ -147,14 +248,14 @@ export function ClientAssistantChat({ code, organization }: { code: string; orga
         {busy && <p className="help-text assistant-status" role="status">Ассистент готовит ответ…</p>}
         {error && <div className="feedback feedback-bad assistant-feedback">
           <span role="alert">{chatFailure(error)}</span>
-          <button type="button" className="button secondary" onClick={retry}>Повторить вопрос</button>
+          <button type="button" className="button secondary" disabled={historyLoading} onClick={retry}>Повторить вопрос</button>
         </div>}
         <form className="assistant-composer" onSubmit={event => { event.preventDefault(); send(); }}>
           <label className="sr-only" htmlFor="assistant-question">Вопрос ассистенту</label>
-          <textarea id="assistant-question" rows={1} value={draft} placeholder="Напишите вопрос" onChange={event => setDraft(event.target.value)} />
+          <textarea id="assistant-question" rows={1} value={draft} placeholder="Напишите вопрос" disabled={historyLoading} onChange={event => setDraft(event.target.value)} />
           {busy
             ? <button type="button" className="button secondary" aria-label="Остановить ответ" onClick={() => { void stop(); }}><Square aria-hidden="true" /></button>
-            : <button type="submit" className="button primary" aria-label="Отправить" disabled={waiting || !draft.trim()}><Send aria-hidden="true" /></button>}
+            : <button type="submit" className="button primary" aria-label="Отправить" disabled={historyLoading || waiting || !draft.trim()}><Send aria-hidden="true" /></button>}
         </form>
       </Dialog.Content>
     </Dialog.Portal>

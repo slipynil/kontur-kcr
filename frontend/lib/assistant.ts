@@ -47,6 +47,8 @@ export function createChatTransport(code: string) {
     api: `/assistant/chat/${encodeURIComponent(code)}`,
     // The contract carries only `messages`; the service fields of the SDK (id, trigger, messageId) are dropped.
     prepareSendMessagesRequest: ({ messages }) => {
+      // The service accepts at most 100 messages and identifies the session by the first ID.
+      if (messages.length > 100) messages = [messages[0], ...messages.slice(-99)];
       const last = messages.at(-1);
       if (last?.role !== 'assistant') return { body: { messages } };
       // The service resumes the first answered clarification in the last message.

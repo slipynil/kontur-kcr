@@ -374,6 +374,9 @@ textarea { resize: vertical; min-height: 86px; }
 }
 .assistant-header h2 { font-size: 15px; font-weight: 650; }
 .assistant-header p { color: var(--muted); font-size: 12px; }
+.assistant-sessions { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.assistant-session-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.assistant-session-controls select { width: 100%; }
 .assistant-log {
   display: flex;
   flex: 1;
