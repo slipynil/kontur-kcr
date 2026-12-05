@@ -119,7 +119,8 @@ class ClientEvents:
                     "comment_text, promised_date, wait_until, stage, historical_event_date, "
                     "created_at, document_quarters FROM client_events "
                     + where
-                    + " ORDER BY created_at DESC, id DESC LIMIT :size OFFSET :skip"
+                    + " ORDER BY COALESCE(historical_event_date, created_at) DESC, "
+                    "created_at DESC, id DESC LIMIT :size OFFSET :skip"
                 ),
                 params,
             ).mappings()
