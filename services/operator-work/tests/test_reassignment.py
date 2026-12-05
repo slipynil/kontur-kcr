@@ -575,12 +575,14 @@ def test_event_feed_orders_by_event_date_before_pagination(api, operators):
         for page in range(1, total + 1)
     ]
     assert all(page.status_code == 200 for page in pages)
-    relevant = {current.json()["id"], newer["request_id"], middle["request_id"], older["request_id"]}
+    relevant = {
+        current.json()["id"],
+        newer["request_id"],
+        middle["request_id"],
+        older["request_id"],
+    }
     assert [
-        item["id"]
-        for page in pages
-        for item in page.json()["items"]
-        if item["id"] in relevant
+        item["id"] for page in pages for item in page.json()["items"] if item["id"] in relevant
     ] == [
         current.json()["id"],
         newer["request_id"],
