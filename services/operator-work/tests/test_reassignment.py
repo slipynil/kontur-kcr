@@ -556,6 +556,39 @@ def historical_comment(**overrides):
     }
 
 
+def test_event_feed_orders_by_event_date_before_pagination(api, operators):
+    operator, _, _ = operators
+    publish(api)
+    newer = historical_comment(historical_event_date="2025-11-01T10:00:00Z")
+    older = historical_comment(historical_event_date="2025-01-01T10:00:00Z")
+    middle = historical_comment(historical_event_date="2025-06-01T10:00:00Z")
+    for event in (newer, older, middle):
+        assert record_call(api, operator, event).status_code == 201
+
+    assigned = take(api, operator).json()
+    current = record_call(api, operator, call_payload(assigned))
+    assert current.status_code == 201
+
+    total = api.get(f"{CLIENT}/events", headers=operator).json()["total"]
+    pages = [
+        api.get(f"{CLIENT}/events", headers=operator, params={"page": page, "page_size": 1})
+        for page in range(1, total + 1)
+    ]
+    assert all(page.status_code == 200 for page in pages)
+    relevant = {current.json()["id"], newer["request_id"], middle["request_id"], older["request_id"]}
+    assert [
+        item["id"]
+        for page in pages
+        for item in page.json()["items"]
+        if item["id"] in relevant
+    ] == [
+        current.json()["id"],
+        newer["request_id"],
+        middle["request_id"],
+        older["request_id"],
+    ]
+
+
 def test_historical_comment_preserves_wait_and_is_idempotent(api, operators, database):
     a, b, _ = operators
     publish(api)
