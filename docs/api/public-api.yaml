@@ -1154,6 +1154,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище файлов, настроенный архив или Import DB временно недоступны (`IMPORT_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       x-roles:
       - ADMIN
   /api/v1/imports/{batch_id}:

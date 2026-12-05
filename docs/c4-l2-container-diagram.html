@@ -146,6 +146,7 @@ flowchart TB
     end
 
     llm["LLM<br/>(облачный API стороннего провайдера)"]
+    minio[("MinIO<br/>Закрытый архив исходных XLSX")]
 
     operator -- "работает (HTTPS)" --> nginx
     admin -- "работает (HTTPS)" --> nginx
@@ -159,6 +160,7 @@ flowchart TB
     gw -- "чат ассистента (прокси)" --> assist
 
     importapi -. "задача импорта (AMQP)" .-> mq
+    importapi -- "архив оригиналов (S3, при настройке)" --> minio
     mq -. "задача" .-> worker
     worker -- "клиенты и срезы (HTTP)" --> clients
     worker -. "ошибки импорта (HTTP, outbox, план)" .-> errors
@@ -196,7 +198,7 @@ flowchart TB
     class importapi,worker,clients,oper,history,errors,assist pyCls;
     class idb,impdb,cdb,odb,hdb,edb dbCls;
     class mq queueCls;
-    class llm extCls;
+    class llm,minio extCls;
 
     style SYS fill:#fbfdff,stroke:#1168bd,stroke-dasharray:7 5;
     style L1 fill:#f0f4fa,stroke:#b9c8dd;
@@ -258,7 +260,7 @@ flowchart TB
     <ol>
       <li>Контейнеры внутри границы системы организованы по слоям сверху вниз: <b>Presentation</b> (Web App, nginx) → <b>Business</b> (сервисы с бизнес-логикой) → <b>Persistence</b> (RabbitMQ) → <b>Database</b> (PostgreSQL, у каждого сервиса своя БД).</li>
       <li>Оператор и администратор работают через Web App. Все запросы идут через nginx в Gateway / Identity: он проверяет токен и роль и направляет запрос в нужный сервис.</li>
-      <li>Администратор загружает Excel в Import API. Import API кладёт задачу в RabbitMQ (слой Persistence) и сразу отвечает. Import Worker забирает задачу, разбирает файл и загружает клиентов и срезы в Clients Service.</li>
+      <li>Администратор загружает Excel в Import API. API сохраняет рабочую копию, записывает оригинал в MinIO при включённом архиве и подтверждает приём пакета. Задача передаётся через RabbitMQ. Import Worker разбирает рабочую копию и загружает клиентов и срезы в Clients Service.</li>
       <li>Clients Service хранит реестр в своей БД и отвечает на поиск по КЦР/ИНН, карточку, журнал изменений и динамику.</li>
       <li>Operator Work Service ведёт квартальные циклы обзвона, закрепления и этапы. Квартал выбирается при загрузке. WAIT_DEADLINE сохраняет ответственного до срока оператора, включая смену квартала; после срока при остатке клиент доступен в пуле. История прежних циклов сохраняется. Данные документов поступают из Clients Service. Полное удаление клиента очищает его работу; удаление исходного квартала сохраняет остальные кварталы и общую историю.</li>
       <li>Client History Service хранит хронику взаимодействия клиента: звонки, комментарии, смены ответственного, передачу в обзвон и смены этапов. Operator Work передаёт ему факты и команды очистки через outbox, а Gateway читает хронику для карточки клиента. При приёме записей сервис уточняет имена авторов в Gateway / Identity, а для клиента без записей — его наличие в Clients Service.</li>

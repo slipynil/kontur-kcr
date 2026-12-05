@@ -53,6 +53,8 @@
 | identity-db, clients-db, import-db, operator-work-db, client-history-db | `postgres:17` |
 | rabbitmq | `rabbitmq:4` |
 
+Для архива исходных XLSX подключите доступный Import API сервер MinIO. Параметры `IMPORT_MINIO_*` передаются только в `import-api` из `server/.env`. Бакет создаётся и резервируется отдельно от Compose. Инструкция по ключам и проверке загрузки находится в [документации Import Worker](../services/import-worker/README.md#архив-исходных-xlsx-в-minio).
+
 ИИ-помощник `ai-assistent` включён в Compose как отдельный сервис без БД и
 томов. Стек — Node.js 26.12, TypeScript, Vercel AI SDK 7 и встроенный MCP
 TypeScript SDK v2. Gateway использует сетевой alias `assistant:8000`.
