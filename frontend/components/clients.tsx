@@ -249,7 +249,7 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
             ref={checkbox => { if (checkbox) checkbox.indeterminate = selectedOnPage > 0 && !allOnPageSelected; }}
             checked={allOnPageSelected} disabled={selectionDisabled || !rows.length}
             onChange={event => updateSelection(rows.map(row => row.kcr_code), event.target.checked)} /></th>}
-          {['Код КЦР', 'Клиент / ИНН', 'За квартал', 'Всего', 'Динамика', 'Этап', 'Ответственный', 'Статус клиента'].map(label => <th scope="col" key={label}>{label}</th>)}
+          {['Код КЦР', 'Клиент / ИНН', 'Не передано / всего', 'Динамика', 'Этап', 'Ответственный', 'Статус клиента'].map(label => <th scope="col" key={label}>{label}</th>)}
         </tr></thead><tbody>{rows.map(client => <tr key={client.kcr_code} className="client-row" onClick={event => {
           if (!(event.target as HTMLElement).closest('button, input, label, a') && !window.getSelection()?.toString()) showClient(client.kcr_code);
         }}>
@@ -261,7 +261,6 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
             <small>{client.inn ? `ИНН ${client.inn}` : 'ИНН не указан'}</small>
           </div></td>
           <td>{client.quarter_summary?.unsubmitted_documents ?? '—'} / {client.quarter_summary?.total_documents ?? '—'}</td>
-          <td>{client.outstanding_documents ?? '—'}</td>
           <td><Badge tone={client.dynamics ? dynamicsTone[client.dynamics] : 'neutral'}>{client.dynamics ? dynamics[client.dynamics] : 'Не определена'}</Badge></td>
           <td>{client.current_stage ? stages[client.current_stage] : '—'}</td>
           <td>{client.operator_name || (client.assigned_operator_id ?

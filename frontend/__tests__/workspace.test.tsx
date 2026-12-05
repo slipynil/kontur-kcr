@@ -319,6 +319,20 @@ const list = (codes: string[]) => ({
   items: codes.map(code => ({ kcr_code: code, inn: null, organization_name: `Организация ${code}`, tags: [], current_stage: 'POOL', assigned_operator_id: null, dynamics: null, latest_snapshot: null, dynamics_quarter: '2026_Q4', dynamics_previous_quarter: '2026_Q3', dynamics_current_documents: null, dynamics_previous_documents: null, quarter_summary: null })),
   page: 1, page_size: 20, total: codes.length,
 });
+
+it.each(['ADMIN', 'OPERATOR'] as const)('shows quarterly document counts in the registry for %s', async role => {
+  const base = list(['A']);
+  const data = { ...base, items: [{ ...base.items[0], quarter_summary: { unsubmitted_documents: 0, total_documents: 70 } }] };
+  (fetch as jest.Mock).mockResolvedValue(json(data));
+  render(<Clients user={{ ...user, role }} />);
+
+  const table = await screen.findByRole('table');
+  expect(within(table).getByRole('columnheader', { name: 'Не передано / всего' })).toBeVisible();
+  expect(within(table).queryByRole('columnheader', { name: /^Всего$/ })).not.toBeInTheDocument();
+  const row = await within(table).findByRole('row', { name: /Организация A/ });
+  expect(within(row).getByText('0 / 70')).toBeVisible();
+  expect(within(row).getAllByRole('cell')).toHaveLength(role === 'ADMIN' ? 8 : 7);
+});
 it('publishes the selected registry clients for the chosen quarter', async () => {
   const page = list(['E2E-1', 'E2E-2']);
   (fetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) =>
