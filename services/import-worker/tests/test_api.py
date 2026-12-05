@@ -10,12 +10,23 @@ import pytest
 from conftest import WorkbookFactory
 from openpyxl import load_workbook
 from sqlalchemy.exc import SQLAlchemyError
+from urllib3.exceptions import HTTPError
 
 from import_worker.api import create_app
-from import_worker.config import Settings
+from import_worker.config import MinioSettings, Settings
 from import_worker.database import ImportBatch, ImportError
 from import_worker.error_report import XLSX_MEDIA_TYPE, errors_xlsx
 from import_worker.models import ImportErrorRow, Status
+
+
+def test_minio_requires_all_archive_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("URL", "BUCKET", "ACCESS_KEY", "SECRET_KEY"):
+        monkeypatch.delenv(f"IMPORT_MINIO_{name}", raising=False)
+    assert MinioSettings.from_env() is None
+
+    monkeypatch.setenv("IMPORT_MINIO_URL", "https://minio.test")
+    with pytest.raises(ValueError, match="IMPORT_MINIO_SECRET_KEY"):
+        MinioSettings.from_env()
 
 
 @pytest.mark.parametrize(
@@ -128,6 +139,94 @@ async def test_upload_discards_file_if_rejected_before_commit(
     assert response.status_code == (503 if valid else 400)
     assert insert.await_count == int(valid)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcome", "status"),
+    [
+        ("REGISTRY", "accepted", 202),
+        ("SNAPSHOT", "accepted", 202),
+        ("REGISTRY", "invalid_file", 400),
+        ("REGISTRY", "archive_error", 503),
+        ("REGISTRY", "insert_error", 503),
+        ("REGISTRY", "unknown_commit", 503),
+    ],
+)
+async def test_archive_import_original(
+    kind: str,
+    outcome: str,
+    status: int,
+    tmp_path: Path,
+    xlsx: WorkbookFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    sessions: MagicMock,
+    db: AsyncMock,
+) -> None:
+    content = b"not an XLSX" if outcome == "invalid_file" else xlsx({"Выгрузка": [["001"]]})
+    minio = MagicMock()
+    archived = {}
+    monkeypatch.setattr("import_worker.storage.Minio", lambda *args, **kwargs: minio)
+    monkeypatch.setattr("import_worker.api.async_sessionmaker", lambda *_: sessions)
+
+    def save(bucket: str, key: str, filename: str, *, content_type: str) -> None:
+        db.add.assert_not_called()
+        assert bucket == "test-archive" and content_type == XLSX_MEDIA_TYPE
+        archived[key] = Path(filename).read_bytes()
+        if outcome == "archive_error":
+            raise HTTPError("upload response lost")
+
+    def discard(bucket: str, key: str) -> None:
+        assert bucket == "test-archive"
+        del archived[key]
+
+    async def flush() -> None:
+        if outcome == "insert_error":
+            raise SQLAlchemyError("insert failed")
+        batch = db.add.call_args.args[0]
+        batch.status = Status.PROCESSING
+        batch.total_rows = batch.success_count = batch.error_count = 0
+        batch.created_at = datetime.now(UTC)
+
+    minio.fput_object.side_effect = save
+    minio.remove_object.side_effect = discard
+    db.flush.side_effect = flush
+    if outcome == "unknown_commit":
+        sessions.begin.return_value.__aexit__.side_effect = SQLAlchemyError("commit response lost")
+
+    settings = Settings(
+        "postgresql+asyncpg://unused",
+        "amqp://unused",
+        tmp_path,
+        minio=MinioSettings("https://minio.test", "test-archive", "access", "secret"),
+    )
+    data = {"import_type": kind}
+    if kind == "SNAPSHOT":
+        data.update(selected_quarter="2026_Q2", snapshot_date="2026-04-10")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(settings)), base_url="http://import"
+    ) as client:
+        response = await client.post(
+            "/internal/v1/imports",
+            headers={"X-User-Id": str(uuid4())},
+            data=data,
+            files={"file": ("original.xlsx", content)},
+        )
+
+    assert response.status_code == status, response.text
+    if outcome in {"accepted", "unknown_commit"}:
+        batch = db.add.call_args.args[0]
+        assert archived == {f"imports/{batch.id}.xlsx": content}
+        assert (tmp_path / f"{batch.id}.xlsx").read_bytes() == content
+        minio.remove_object.assert_not_called()
+    else:
+        assert not archived
+        assert not list(tmp_path.iterdir())
+    if outcome in {"invalid_file", "archive_error"}:
+        db.add.assert_not_called()
+    if outcome == "invalid_file":
+        minio.fput_object.assert_not_called()
+    if status == 503:
+        assert response.json()["code"] == "IMPORT_UNAVAILABLE"
 
 
 def test_error_report_preserves_text_and_excel_row_number() -> None:

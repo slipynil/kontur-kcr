@@ -20,7 +20,14 @@ from import_worker.database import ImportBatch, insert_batch, report
 from import_worker.error_report import XLSX_MEDIA_TYPE, errors_xlsx
 from import_worker.models import QUARTER_PATTERN, Batch, ImportParameters, ImportType
 from import_worker.rollback import RollbackProblem, execute_rollback, prepare_rollback, unavailable
-from import_worker.storage import InvalidUpload, store_upload, upload_path
+from import_worker.storage import (
+    ArchiveUnavailable,
+    InvalidUpload,
+    UploadArchive,
+    discard_upload,
+    store_upload,
+    upload_path,
+)
 
 
 class APIError(Exception):
@@ -42,6 +49,7 @@ def error_response(error: APIError) -> JSONResponse:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings or Settings.from_env()
+    archive = UploadArchive(config.minio) if config.minio is not None else None
     engine = create_async_engine(config.database_url, pool_pre_ping=True, hide_parameters=True)
     sessions = async_sessionmaker(engine)
     reports = async_sessionmaker(engine.execution_options(isolation_level="REPEATABLE READ"))
@@ -107,13 +115,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except OSError as exc:
             raise APIError(503, "IMPORT_UNAVAILABLE", "Хранилище файлов недоступно") from exc
 
+        if archive is not None:
+            try:
+                await asyncio.to_thread(archive.save, path)
+            except ArchiveUnavailable as exc:
+                await asyncio.to_thread(discard_upload, path, archive)
+                raise APIError(503, "IMPORT_UNAVAILABLE", "Архив исходников недоступен") from exc
+
         async with sessions.begin() as db:
             try:
                 batch = await insert_batch(db, batch_id, user_id, filename, digest, params)
             except (SQLAlchemyError, OSError) as exc:
-                # No commit has been attempted, so no worker can reference the file.
-                with suppress(OSError):
-                    await asyncio.to_thread(path.unlink, missing_ok=True)
+                # The commit can only start after leaving this block.
+                await asyncio.to_thread(discard_upload, path, archive)
                 raise APIError(503, "IMPORT_UNAVAILABLE", "Import DB временно недоступна") from exc
         return batch
 

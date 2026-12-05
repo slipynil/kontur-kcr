@@ -1,13 +1,75 @@
 import hashlib
+import logging
 import os
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urlsplit
 from uuid import UUID
 from zipfile import BadZipFile, ZipFile
+
+from minio import Minio
+from minio.error import MinioException
+from urllib3 import PoolManager, Timeout
+from urllib3.exceptions import HTTPError
+
+from import_worker.config import MinioSettings
+from import_worker.error_report import XLSX_MEDIA_TYPE
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidUpload(ValueError):
     pass
+
+
+class ArchiveUnavailable(Exception):
+    pass
+
+
+class UploadArchive:
+    def __init__(self, settings: MinioSettings) -> None:
+        url = urlsplit(settings.url)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.path not in {"", "/"}
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError("IMPORT_MINIO_URL должен содержать только схему HTTP(S), хост и порт")
+        self.bucket = settings.bucket
+        self.client = Minio(
+            url.netloc,
+            access_key=settings.access_key,
+            secret_key=settings.secret_key,
+            secure=url.scheme == "https",
+            http_client=PoolManager(timeout=Timeout(connect=3, read=15), retries=False),
+        )
+
+    def save(self, path: Path) -> None:
+        try:
+            self.client.fput_object(
+                self.bucket, f"imports/{path.name}", str(path), content_type=XLSX_MEDIA_TYPE
+            )
+        except (MinioException, HTTPError, OSError, ValueError) as exc:
+            raise ArchiveUnavailable from exc
+
+    def discard(self, path: Path) -> None:
+        try:
+            self.client.remove_object(self.bucket, f"imports/{path.name}")
+        except (MinioException, HTTPError, OSError, ValueError) as exc:
+            logger.warning(
+                "Не удалось удалить объект пакета %s (%s)", path.stem, type(exc).__name__
+            )
+
+
+def discard_upload(path: Path, archive: UploadArchive | None) -> None:
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+    if archive is not None:
+        archive.discard(path)
 
 
 def upload_path(root: Path, batch_id: UUID) -> Path:
