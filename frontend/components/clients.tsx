@@ -117,7 +117,10 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
 
   function change(name: string, value: string) { setDraft(current => ({ ...current, [name]: value })); }
   function clearFilters() { setDraft({}); setFilters({}); setPage(1); resetSelection(); }
-  function showClient(code: string) { router.push(`/client/${encodeURIComponent(code)}`); }
+  function showClient(code: string) {
+    const comparison = filters.quarter ? queryString({ quarter: filters.quarter }) : '';
+    router.push(`/client/${encodeURIComponent(code)}${comparison}`);
+  }
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFilters({ ...draft, search }); setPage(1); resetSelection();
@@ -208,7 +211,7 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
       <Metrics items={[
         ['Всего клиентов по запросу', result.data?.total],
         ['Показано на странице', result.data?.items.length],
-        ['Квартал данных', quarterName(displayQuarter)],
+        ['Квартал сравнения', quarterName(displayQuarter)],
         ['Предыдущий квартал', quarterName(quarterOffset(displayQuarter, -1))],
       ]} />
       <div className="section-header"><div><h2>Реестр клиентов</h2><p>Откройте строку, чтобы посмотреть карточку клиента.</p></div></div>

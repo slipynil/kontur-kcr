@@ -22,6 +22,33 @@ beforeEach(() => {
 });
 function signIn(role: User['role'] = 'OPERATOR') { saveSession({ token: 'jwt', token_type: 'Bearer', expires_in: 3600, user: { ...user, role } }); }
 
+it('keeps the selected comparison quarter when opening a client from the registry', async () => {
+  signIn();
+  const comparison = {
+    ...card, dynamics: 'ALL_SUBMITTED', dynamics_quarter: '2026_Q2', dynamics_previous_quarter: '2026_Q1',
+    dynamics_current_documents: 0, dynamics_previous_documents: 10, outstanding_documents: 10,
+  };
+  global.fetch = jest.fn(async (url: string) => {
+    if (url === '/api/v1/clients/A%2FB?quarter=2026_Q2') return json(comparison);
+    if (url.startsWith('/api/v1/clients?quarter=2026_Q2&')) return json({ ...page, total: 1, items: [comparison] });
+    return json(page);
+  }) as jest.Mock;
+
+  const { rerender } = render(<Workspace />);
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Квартал' }), { target: { value: '2026_Q2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'A/B' }));
+
+  expect(push).toHaveBeenCalledWith('/client/A%2FB?quarter=2026_Q2');
+  [pathname, search] = push.mock.lastCall![0].split('?');
+  rerender(<Workspace />);
+
+  expect(await screen.findByText('Все переданы')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Квартал' })).toHaveValue('2026_Q2');
+  expect(screen.getByText('I квартал 2026')).toHaveTextContent('10');
+  expect(screen.getByText('II квартал 2026')).toHaveTextContent('0');
+});
+
 it('keeps the quarter input focused when opening suggestions and accepts typed text', () => {
   const onChange = jest.fn();
   render(<QuarterInput label="Квартал загрузки" value="" onChange={onChange} required />);

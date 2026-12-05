@@ -3,7 +3,7 @@
 import { FileText, LayoutGrid, LogOut, Upload, UserRound, UsersRound } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { AUTH_CHANGED, readSession, setToken } from '@/lib/api';
 import type { User } from '@/lib/contracts';
 import { Clients } from './clients';
@@ -12,6 +12,7 @@ import { Imports, Users } from './management';
 import { ThemeToggle } from './theme-toggle';
 import { Login } from './login';
 import { Brand, EmptyState, PageHeader } from './presentation';
+import { quarterPattern } from './api-ui';
 
 const adminLinks = [
   { href: '/upload', label: 'Загрузка реестра', Icon: Upload },
@@ -22,6 +23,8 @@ const adminLinks = [
 export default function Workspace() {
   const router = useRouter();
   const pathname = usePathname();
+  const queryQuarter = useSearchParams().get('quarter') ?? '';
+  const comparisonQuarter = quarterPattern.test(queryQuarter) ? queryQuarter : '';
   const [session, setSession] = useState<{ user: User } | null>(null);
   const [ready, setReady] = useState(false);
 
@@ -86,7 +89,7 @@ export default function Workspace() {
             <div className="access-state"><EmptyState title="Раздел доступен только администратору.">
               <button type="button" className="button primary" onClick={() => router.push('/')}>К клиентам</button>
             </EmptyState></div>
-          </> : code ? <ClientDetails code={code} user={user} call={match?.[1] === 'call'} />
+          </> : code ? <ClientDetails key={comparisonQuarter} code={code} user={user} call={match?.[1] === 'call'} initialQuarter={comparisonQuarter} />
             : pathname === '/users' ? <Users />
             : pathname === '/upload' || pathname === '/import-report' ? <Imports reportOnly={pathname === '/import-report'} />
             : <><PageHeader title="Раздел недоступен" /><div className="access-state"><EmptyState title="Страница не найдена">
