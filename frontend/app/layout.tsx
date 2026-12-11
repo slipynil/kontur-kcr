@@ -2,12 +2,11 @@ import type { Metadata } from 'next';
 import './globals.css';
 import 'react-day-picker/style.css';
 import './theme.css';
+import './folio.css';
 import Workspace from '@/components/workspace';
+import { Login } from '@/components/login';
 import { Suspense } from 'react';
-import { Inter } from 'next/font/google';
 import { initializeTheme } from '@/lib/theme';
-
-const inter = Inter({ subsets: ['latin', 'cyrillic'], display: 'swap', variable: '--font-inter' });
 
 export const metadata: Metadata = {
   title: 'Контур КЦР — контроль передачи документов',
@@ -16,10 +15,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
-    <html lang="ru" suppressHydrationWarning className={inter.variable}>
+    <html lang="ru" suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: initializeTheme }} /></head>
       <body>
-        <Suspense fallback={<main className="auth-loading" aria-label="Загрузка" />}><Workspace /></Suspense>
+        <Suspense fallback={<Login booting />}><Workspace /></Suspense>
         {children}
       </body>
     </html>

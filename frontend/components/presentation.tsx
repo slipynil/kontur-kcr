@@ -12,10 +12,11 @@ export function Brand() {
   </span>;
 }
 
-export function PageHeader({ title, description }: { title: string; description?: ReactNode }) {
-  return <header className="page-header">
-    <h1>{title}</h1>
-    {description && <p>{description}</p>}
+export function PageHeader({ title, description, aside }: { title: string; description?: ReactNode; aside?: ReactNode }) {
+  return <header className={`page-header${aside ? ' page-header-featured' : ''}`}>
+    <div><span className="section-code"><i aria-hidden="true" />КЦР / РАБОЧАЯ ОБЛАСТЬ</span>
+      <h1>{title}</h1>{description && <p>{description}</p>}</div>
+    {aside}
   </header>;
 }
 
