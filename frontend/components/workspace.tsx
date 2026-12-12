@@ -47,8 +47,8 @@ export default function Workspace() {
     };
   }, []);
 
-  if (!ready) return <main className="auth-loading" aria-label="Загрузка" />;
-  if (!session) return <Login />;
+  // The server does not read browser storage. Show a public cover, never private content, before hydration.
+  if (!ready || !session) return <Login booting={!ready} />;
 
   const { user } = session;
   const admin = user.role === 'ADMIN';
@@ -82,8 +82,9 @@ export default function Workspace() {
 
   return registry ? <Clients key={`${user.id}:${pathname}`} user={user} side={side} top={top} /> :
       <div className="app-shell">
+        <a className="skip-workspace" href="#workspace-main">К основному содержимому</a>
         {side}
-        <main className="workspace-body" key={`${user.id}:${pathname}`}>
+        <main id="workspace-main" tabIndex={-1} className="workspace-body" key={`${user.id}:${pathname}`}>
           {restricted ? <>
             <PageHeader title="Доступ ограничен" description="Рабочая область оператора" />
             <div className="access-state"><EmptyState title="Раздел доступен только администратору.">

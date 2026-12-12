@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation';
 import { queryString, request } from '@/lib/api';
 import type { ClientListResponse, PoolPublicationRequest, User } from '@/lib/contracts';
 import { currentQuarter, dynamics, durations, Feedback, Pager, QuarterInput, quarterName, quarterOffset, quarterPattern, stages, tags, useAction, useResource } from './api-ui';
-import { Badge, ConfirmActions, EmptyState, Metrics, Modal, PageHeader } from './presentation';
+import { Badge, Brand, ConfirmActions, EmptyState, Modal, PageHeader } from './presentation';
+import { RegistryInsight } from './registry-insight';
 
 const PAGE_SIZE = 20;
 const REGISTRY_PAGE_SIZE = 100;
@@ -172,8 +173,12 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
   }
   function closePublication() { setPublicationOpen(false); setPublishAllCodes(null); action.reset(); }
 
-  return <div className={`registry-layout${filtersOpen || side ? '' : ' without-rail'}`}>
+  return <div className="registry-shell">
+    <a className="skip-workspace" href="#workspace-main">К основному содержимому</a>
+    {top && <header className="registry-navigation"><div className="wordmark-lockup"><Brand /><span>КЦР</span></div>{top}</header>}
+    <div className={`registry-layout${filtersOpen || (!top && side) ? '' : ' without-rail'}`}>
     {filtersOpen ? <form className="side-rail filter-rail" id="registry-filters" onSubmit={applyFilters} aria-label="Фильтры реестра">
+      <div className="rail-ident"><span aria-hidden="true" />КЦР / РЕЕСТР</div>
       <div className="rail-heading"><h2 ref={filterHeading} tabIndex={-1} className="filter-heading"><Filter size={17} aria-hidden="true" />Фильтры</h2>
         <button type="button" className="button icon-button" aria-label="Скрыть фильтры" onClick={toggleFilters}><X aria-hidden="true" /></button>
       </div>
@@ -204,17 +209,18 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
         <button type="submit" className="button primary">Применить</button>
         <button type="button" className="button text-link" onClick={clearFilters}>Сбросить</button>
       </div>
-    </form> : side}
-    <main className="workspace-body">
-      <PageHeader title="Клиенты" description="Реестр клиентов и непереданные документы" />
-      {filtersOpen && top}
-      <Metrics items={[
-        ['Всего клиентов по запросу', result.data?.total],
-        ['Показано на странице', result.data?.items.length],
-        ['Квартал сравнения', quarterName(displayQuarter)],
-        ['Предыдущий квартал', quarterName(quarterOffset(displayQuarter, -1))],
-      ]} />
-      <div className="section-header"><div><h2>Реестр клиентов</h2><p>Откройте строку, чтобы посмотреть карточку клиента.</p></div></div>
+    </form> : !top && side}
+    <main id="workspace-main" tabIndex={-1} className="workspace-body">
+      <PageHeader title="Клиенты" description="Реестр клиентов и непереданные документы"
+        aside={<RegistryInsight rows={rows} loading={result.loading} failed={Boolean(result.error)} />} />
+      <section className="registry-overview" aria-label="Сведения о выборке">
+        <div className="registry-total"><span>Всего клиентов по запросу</span>
+          <strong>{result.data?.total.toLocaleString('ru-RU') ?? '—'}</strong>
+          <small>Показано на странице: {result.data?.items.length ?? '—'}</small></div>
+        <div className="registry-period"><span>Квартал сравнения</span><strong>{quarterName(displayQuarter)}</strong>
+          <small>Предыдущий: {quarterName(quarterOffset(displayQuarter, -1))}</small></div>
+      </section>
+      <div className="section-header"><div><h2>Список клиентов</h2><p>Откройте строку, чтобы посмотреть карточку клиента.</p></div></div>
       <div className="registry-toolbar">
         <div className="inline-actions registry-query">
           <label className="registry-search"><span className="sr-only">Код КЦР или ИНН</span>
@@ -245,22 +251,22 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
       {!publicationOpen && <Feedback {...action} />}
       <div className="table-wrap" tabIndex={0} role="region" aria-label="Реестр клиентов">
         <table className="registry-table"><thead><tr>
-          {admin && <th scope="col"><input type="checkbox" aria-label="Выбрать всех на странице"
+          {admin && <th scope="col"><label className="selection-hit"><input type="checkbox" aria-label="Выбрать всех на странице"
             ref={checkbox => { if (checkbox) checkbox.indeterminate = selectedOnPage > 0 && !allOnPageSelected; }}
             checked={allOnPageSelected} disabled={selectionDisabled || !rows.length}
-            onChange={event => updateSelection(rows.map(row => row.kcr_code), event.target.checked)} /></th>}
+            onChange={event => updateSelection(rows.map(row => row.kcr_code), event.target.checked)} /></label></th>}
           {['Код КЦР', 'Клиент / ИНН', 'Не передано / всего', 'Динамика', 'Этап', 'Ответственный', 'Статус клиента'].map(label => <th scope="col" key={label}>{label}</th>)}
         </tr></thead><tbody>{rows.map(client => <tr key={client.kcr_code} className="client-row" onClick={event => {
           if (!(event.target as HTMLElement).closest('button, input, label, a') && !window.getSelection()?.toString()) showClient(client.kcr_code);
         }}>
-          {admin && <td><input type="checkbox" aria-label={`Выбрать ${client.kcr_code}`} checked={selection.has(client.kcr_code)}
-            disabled={selectionDisabled} onChange={event => updateSelection([client.kcr_code], event.target.checked)} /></td>}
+          {admin && <td><label className="selection-hit"><input type="checkbox" aria-label={`Выбрать ${client.kcr_code}`} checked={selection.has(client.kcr_code)}
+            disabled={selectionDisabled} onChange={event => updateSelection([client.kcr_code], event.target.checked)} /></label></td>}
           <td><button type="button" className="text-link" onClick={() => showClient(client.kcr_code)}>{client.kcr_code}</button></td>
           <td><div className="client-identity">
             <strong>{client.organization_name ?? 'Нет названия'}</strong>
             <small>{client.inn ? `ИНН ${client.inn}` : 'ИНН не указан'}</small>
           </div></td>
-          <td>{client.quarter_summary?.unsubmitted_documents ?? '—'} / {client.quarter_summary?.total_documents ?? '—'}</td>
+          <td className="document-count">{client.quarter_summary?.unsubmitted_documents ?? '—'} / {client.quarter_summary?.total_documents ?? '—'}</td>
           <td><Badge tone={client.dynamics ? dynamicsTone[client.dynamics] : 'neutral'}>{client.dynamics ? dynamics[client.dynamics] : 'Не определена'}</Badge></td>
           <td>{client.current_stage ? stages[client.current_stage] : '—'}</td>
           <td>{client.operator_name || (client.assigned_operator_id ?
@@ -272,7 +278,7 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
           </td>
         </tr>)}</tbody></table>
       </div>
-      {!result.loading && result.data && !rows.length && <EmptyState title="Клиенты не найдены" description="Измените параметры поиска или сбросьте фильтры.">
+      {!result.loading && result.data && !rows.length && <EmptyState title="Клиенты не найдены" description={filterCount || appliedSearch ? 'Измените параметры поиска или сбросьте фильтры.' : 'В доступном вам реестре пока нет строк.'}>
         <button type="button" className="button secondary" onClick={clearFilters}>Сбросить фильтры</button>
       </EmptyState>}
       {result.data && <Pager page={page} total={result.data.total} pageSize={result.data.page_size} onChange={setPage} />}
@@ -297,5 +303,6 @@ export function Clients({ user, side, top }: { user: User; side?: ReactNode; top
         </div>
       </form>}
     </Modal>}
+    </div>
   </div>;
 }
