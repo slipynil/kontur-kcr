@@ -105,6 +105,8 @@ func New(deps Deps) (http.Handler, error) {
 				r.Get("/users", users.ListUsers)
 				r.Post("/users", users.CreateUser)
 				r.Post("/imports", upstreams.HandlerFunc(proxy.ServiceImport))
+				r.Get("/imports/snapshots", upstreams.HandlerFunc(proxy.ServiceSnapshotArchive))
+				r.Get("/imports/{batch_id}/original.xlsx", upstreams.HandlerFunc(proxy.ServiceSnapshotArchive))
 				r.Get("/imports/{batch_id}", upstreams.HandlerFunc(proxy.ServiceImport))
 				r.Post("/imports/{batch_id}/rollback", upstreams.HandlerFunc(proxy.ServiceImport))
 				r.Put("/pool/publication", upstreams.HandlerFunc(proxy.ServiceOperatorWork))

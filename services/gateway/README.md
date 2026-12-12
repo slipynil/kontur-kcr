@@ -39,6 +39,7 @@ migrations/     golang-migrate (таблица users, docs/db/ddl/identity.sql)
 | `GET/POST /api/v1/clients/{kcr_code}/events` | Operator Work | ADMIN, OPERATOR |
 | `POST /api/v1/clients/{kcr_code}/take`, `/api/v1/reassignment-notifications*` | Operator Work | OPERATOR |
 | `POST /api/v1/imports`, `GET /api/v1/imports/{batch_id}`, `POST .../rollback` | Import Worker | ADMIN |
+| `GET /api/v1/imports/snapshots`, `GET /api/v1/imports/{batch_id}/original.xlsx` | Import Worker | ADMIN |
 | `GET /api/v1/assistant/summary/{kcr_code}`, `POST /api/v1/assistant/chat/{kcr_code}` | Assistant | ADMIN, OPERATOR (проверяется видимость клиента) |
 | `GET /api/v1/clients/{kcr_code}/assistant/sessions`, `GET /api/v1/clients/{kcr_code}/assistant/sessions/{session_id}` | Client History | ADMIN, OPERATOR (свои сессии, проверяется видимость клиента) |
 | `POST /api/v1/assistant/filter-query` | Assistant | ADMIN |

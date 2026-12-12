@@ -1,26 +1,43 @@
 import asyncio
+import hashlib
+import re
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import date
 from pathlib import PurePosixPath
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import FastAPI, File, Form, Header, Request, UploadFile
+from asyncpg import PostgresError
+from fastapi import Depends, FastAPI, File, Form, Header, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from import_worker.broker import publish_pending
 from import_worker.config import Settings
-from import_worker.database import ImportBatch, insert_batch, report
+from import_worker.database import (
+    ImportBatch,
+    insert_batch,
+    report,
+    snapshot_original,
+    snapshot_page,
+)
 from import_worker.error_report import XLSX_MEDIA_TYPE, errors_xlsx
-from import_worker.models import QUARTER_PATTERN, Batch, ImportParameters, ImportType
+from import_worker.models import (
+    QUARTER_PATTERN,
+    Batch,
+    ImportParameters,
+    ImportType,
+    SnapshotImportPage,
+)
 from import_worker.rollback import RollbackProblem, execute_rollback, prepare_rollback, unavailable
 from import_worker.storage import (
+    ArchiveObjectNotFound,
     ArchiveUnavailable,
     InvalidUpload,
     UploadArchive,
@@ -45,6 +62,30 @@ def error_response(error: APIError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status, content={"code": error.code, "message": str(error)}
     )
+
+
+async def require_archive_admin(
+    x_user_id: Annotated[UUID | None, Header()] = None,
+    x_user_role: Annotated[str | None, Header()] = None,
+) -> None:
+    # Identity headers are set by the trusted Gateway (ADR-0010).
+    if x_user_id is None or x_user_role != "ADMIN":
+        raise APIError(403, "FORBIDDEN", "Архив срезов доступен только администратору")
+
+
+def original_disposition(batch_id: UUID, filename: str) -> str:
+    fallback = f"snapshot-{batch_id}.xlsx"
+    stem = PurePosixPath(filename.replace("\\", "/")).stem
+    stem = re.sub(r"[^\w .()-]", "_", stem)[:120].strip(" .")
+    encoded = quote(f"{stem}.xlsx" if stem else fallback, safe="")
+    return f"""attachment; filename="{fallback}"; filename*=UTF-8''{encoded}"""
+
+
+def verified_original(archive: UploadArchive, batch_id: UUID, digest: str, limit: int) -> bytes:
+    content = archive.read_original(batch_id, limit)
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ArchiveUnavailable
+    return content
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -146,9 +187,69 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise APIError(404, "IMPORT_NOT_FOUND", "Пакет не найден")
             return await report(db, batch)
 
+    @asynccontextmanager
+    async def archive_reader() -> AsyncIterator[AsyncSession]:
+        # Connection failures may reach us before SQLAlchemy has wrapped the driver error.
+        try:
+            async with reports.begin() as db:
+                yield db
+        except (OSError, PostgresError) as exc:
+            raise APIError(503, "IMPORT_UNAVAILABLE", "Import DB временно недоступна") from exc
+
+    @app.get(
+        "/internal/v1/imports/snapshots",
+        operation_id="listSnapshotImports",
+        dependencies=[Depends(require_archive_admin)],
+    )
+    async def list_snapshots(
+        response: Response,
+        page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+        page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> SnapshotImportPage:
+        response.headers["Cache-Control"] = "no-store"
+        async with archive_reader() as db:
+            return await snapshot_page(db, page, page_size)
+
     @app.get("/internal/v1/imports/{batch_id}", operation_id="getImport")
     async def get_import(batch_id: str) -> Batch:
         return await batch_report(batch_id_or_400(batch_id))
+
+    @app.get(
+        "/internal/v1/imports/{batch_id}/original.xlsx",
+        operation_id="downloadImportOriginal",
+        dependencies=[Depends(require_archive_admin)],
+        response_class=Response,
+        responses={
+            200: {"content": {XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}}}
+        },
+    )
+    async def download_original(batch_id: str) -> Response:
+        key = batch_id_or_400(batch_id)
+        async with archive_reader() as db:
+            metadata = await snapshot_original(db, key)
+        # Never use the temporary worker copy, even if an old archive object is missing.
+        try:
+            if metadata is None:
+                raise ArchiveObjectNotFound
+            if archive is None:
+                raise ArchiveUnavailable
+            filename, digest = metadata
+            content = await asyncio.to_thread(
+                verified_original, archive, key, digest, config.max_upload_bytes
+            )
+        except ArchiveObjectNotFound as exc:
+            raise APIError(404, "IMPORT_ORIGINAL_NOT_FOUND", "Исходник среза не найден") from exc
+        except ArchiveUnavailable as exc:
+            raise APIError(503, "IMPORT_UNAVAILABLE", "Архив исходников недоступен") from exc
+        return Response(
+            content=content,
+            media_type=XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": original_disposition(key, filename),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get(
         "/internal/v1/imports/{batch_id}/errors.xlsx",

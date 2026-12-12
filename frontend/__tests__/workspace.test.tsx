@@ -68,6 +68,14 @@ it('keeps the quarter input focused when opening suggestions and accepts typed t
   expect(onChange).toHaveBeenLastCalledWith(currentQuarter());
 });
 
+// Report polling and the archive issue independent GETs, in either order.
+function mockReports(...reports: unknown[]) {
+  (fetch as jest.Mock).mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/imports/snapshots?')) return json(page);
+    return json(reports.length > 1 ? reports.shift() : reports[0]);
+  });
+}
+
 it('remembers an opened import report and shows its link on a later visit', async () => {
   signIn('ADMIN');
   const batch = {
@@ -82,14 +90,14 @@ it('remembers an opened import report and shows its link on a later visit', asyn
     error_count: 1,
   };
   search = `?batch=${batch.id}`;
-  (fetch as jest.Mock).mockResolvedValue(json(batch));
+  mockReports(batch);
   const view = render(<Imports reportOnly />);
   await screen.findByRole('heading', { name: batch.filename });
   view.unmount();
 
   search = '';
   render(<Imports reportOnly />);
-  expect(screen.getByRole('link', { name: batch.filename }))
+  expect(await screen.findByRole('link', { name: batch.filename }))
     .toHaveAttribute('href', `/import-report?batch=${batch.id}`);
 });
 
@@ -101,7 +109,7 @@ it.each(['REGISTRY', 'SNAPSHOT'])('shows the spinner while a %s import is proces
     status: 'PROCESSING', total_rows: 1, success_count: 1, error_count: 0,
   };
   search = `?batch=${batch.id}`;
-  (fetch as jest.Mock).mockResolvedValueOnce(json(batch)).mockResolvedValue(json({ ...batch, status: 'COMPLETED' }));
+  mockReports(batch, { ...batch, status: 'COMPLETED' });
 
   render(<Imports reportOnly />);
 
@@ -116,11 +124,11 @@ it.each(['REGISTRY', 'SNAPSHOT'])('shows the spinner while a %s import is proces
 it('shows why a registry workbook was rejected when the error has no client or row', async () => {
   signIn('ADMIN');
   search = '?batch=3f2504e0-4f89-41d4-9a0c-0305e82c3301';
-  (fetch as jest.Mock).mockResolvedValue(json({
+  mockReports({
     id: '3f2504e0-4f89-41d4-9a0c-0305e82c3301', filename: 'registry.xlsx',
     import_type: 'REGISTRY', status: 'FAILED', total_rows: 0, success_count: 0, error_count: 1,
     error_log: [{ sheet: '', row_number: 0, kcr_code: null, reason: 'Файл не удалось прочитать' }],
-  }));
+  });
 
   render(<Imports reportOnly />);
 
@@ -137,10 +145,10 @@ it('shows snapshot row errors even when other rows were imported', async () => {
   const errors = Array.from({ length: 21 }, (_, index) => ({
     sheet: '4 кв 2026', row_number: index + 2, kcr_code: String(index).padStart(5, '0'), reason,
   }));
-  (fetch as jest.Mock).mockResolvedValue(json({
+  mockReports({
     id: '3f2504e0-4f89-41d4-9a0c-0305e82c3301', filename: 'snapshot.xlsx', selected_quarter: '2026_Q4', snapshot_date: '2026-11-18',
     import_type: 'SNAPSHOT', status: 'COMPLETED', total_rows: 22, success_count: 1, error_count: errors.length, error_log: errors,
-  }));
+  });
 
   render(<Imports reportOnly />);
 
@@ -570,8 +578,9 @@ it('shows field validation on an empty user submit instead of calling the API', 
   expect((fetch as jest.Mock).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 it('rolls back a completed import with a recovery command', async () => {
-  search = 'batch=batch-id';
-  const batch = { id: 'batch-id', filename: 'clients.xlsx', status: 'COMPLETED', import_type: 'REGISTRY', total_rows: 10, success_count: 10, error_count: 0 };
+  const id = '3f2504e0-4f89-41d4-9a0c-0305e82c3301';
+  search = `batch=${id}`;
+  const batch = { id, filename: 'clients.xlsx', status: 'COMPLETED', import_type: 'REGISTRY', total_rows: 10, success_count: 10, error_count: 0 };
   (fetch as jest.Mock).mockImplementation((_url: string, init?: RequestInit) => Promise.resolve(json(init?.method === 'POST' ? { ...batch, status: 'ROLLED_BACK' } : batch)));
   render(<Imports reportOnly />); fireEvent.click(await screen.findByRole('button', { name: 'Откатить пакет' }));
   const dialog = await screen.findByRole('dialog', { name: 'Откатить пакет?' });
@@ -579,6 +588,6 @@ it('rolls back a completed import with a recovery command', async () => {
   fireEvent.click(within(dialog).getByRole('button', { name: 'Откатить пакет' }));
   await screen.findByText('Пакет откачен');
   const call = (fetch as jest.Mock).mock.calls.find(([, init]) => init.method === 'POST');
-  expect(call[0]).toBe('/api/v1/imports/batch-id/rollback'); expect(JSON.parse(call[1].body).operation_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(call[0]).toBe(`/api/v1/imports/${id}/rollback`); expect(JSON.parse(call[1].body).operation_id).toMatch(/^[0-9a-f-]{36}$/);
   jest.restoreAllMocks();
 });

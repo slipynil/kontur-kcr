@@ -127,16 +127,20 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T) *testEnv {
-	return newTestEnvWithAssistant(t, nil)
+	return newTestEnvWithHandlers(t, nil, nil)
 }
 
-func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
+func newTestEnvWithHandlers(t *testing.T, importAPI, assistant http.Handler) *testEnv {
 	t.Helper()
 
-	startSpy := func() (*httptest.Server, *upstreamSpy) {
+	startSpy := func(handler http.Handler) (*httptest.Server, *upstreamSpy) {
 		spy := &upstreamSpy{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			spy.record(r)
+			if handler != nil {
+				handler.ServeHTTP(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			body := `{"ok":true}`
 			switch r.URL.Path {
@@ -171,15 +175,11 @@ func newTestEnvWithAssistant(t *testing.T, assistant http.Handler) *testEnv {
 		t.Cleanup(server.Close)
 		return server, spy
 	}
-	clientsServer, clientsSpy := startSpy()
-	operatorServer, operatorSpy := startSpy()
-	importServer, importSpy := startSpy()
-	assistantServer, assistantSpy := startSpy()
-	historyServer, historySpy := startSpy()
-	if assistant != nil {
-		assistantServer = httptest.NewServer(assistant)
-		t.Cleanup(assistantServer.Close)
-	}
+	clientsServer, clientsSpy := startSpy(nil)
+	operatorServer, operatorSpy := startSpy(nil)
+	importServer, importSpy := startSpy(importAPI)
+	assistantServer, assistantSpy := startSpy(assistant)
+	historyServer, historySpy := startSpy(nil)
 
 	configs.Initialize(".env", t.TempDir(), "env")
 	cfg := configs.GetConfig()
@@ -629,7 +629,7 @@ func TestAssistantChatStreamsThroughGateway(t *testing.T) {
 	defer unblock()
 	upstreamRequest := make(chan *http.Request, 1)
 	upstreamBody := make(chan string, 1)
-	env := newTestEnvWithAssistant(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	env := newTestEnvWithHandlers(t, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		upstreamRequest <- r.Clone(context.Background())
 		upstreamBody <- string(data)

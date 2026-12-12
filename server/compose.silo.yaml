@@ -1,0 +1,79 @@
+# Только для локального стенда. Добавляйте последним -f, см. server/README.md.
+x-silo-image: &silo-image docker.io/pgsty/silo:RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
+x-silo-admin: &silo-admin
+  MINIO_ROOT_USER: ${SILO_ROOT_USER:?Set a separate Silo administrator}
+  MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:?Set a random Silo administrator password}
+x-archive: &archive
+  IMPORT_MINIO_URL: http://silo:9000
+  IMPORT_MINIO_BUCKET: ${IMPORT_MINIO_BUCKET:-kontur-kcr-imports}
+  IMPORT_MINIO_ACCESS_KEY: ${IMPORT_MINIO_ACCESS_KEY:?Set an Import API access key}
+  IMPORT_MINIO_SECRET_KEY: ${IMPORT_MINIO_SECRET_KEY:?Set a random Import API secret}
+
+services:
+  silo:
+    image: *silo-image
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      <<: *silo-admin
+      MINIO_BROWSER: "off"
+    networks: [archive]
+    volumes:
+      - silo_data:/data
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  silo-init:
+    image: *silo-image
+    restart: "no"
+    depends_on:
+      silo:
+        condition: service_healthy
+    networks: [archive]
+    environment:
+      <<: [*silo-admin, *archive]
+      MC_CONFIG_DIR: /tmp/mcli
+    tmpfs: [/tmp]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        bucket="$$IMPORT_MINIO_BUCKET"
+        case "$$bucket" in [!a-z0-9]*|*[!a-z0-9]|*[!a-z0-9.-]*|*..*|'') echo 'Invalid archive bucket' >&2; exit 1;; esac
+        if [ "$$MINIO_ROOT_USER" = "$$IMPORT_MINIO_ACCESS_KEY" ] ||
+           [ "$$MINIO_ROOT_PASSWORD" = "$$IMPORT_MINIO_SECRET_KEY" ]; then
+          echo 'Silo and Import API require different credentials' >&2
+          exit 1
+        fi
+        printf '%s\n%s\n' "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" |
+          mcli alias set store "$$IMPORT_MINIO_URL" --api S3v4 --path on >/dev/null
+        mcli mb --ignore-existing "store/$$bucket"
+        mcli anonymous set private "store/$$bucket"
+        printf '{
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect":"Allow","Action":["s3:GetBucketLocation"],"Resource":["arn:aws:s3:::%s"]},
+            {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:AbortMultipartUpload","s3:DeleteObject"],"Resource":["arn:aws:s3:::%s/imports/*"]}
+          ]
+        }' "$$bucket" "$$bucket" > /tmp/import-policy.json
+        mcli admin policy create store kcr-import /tmp/import-policy.json
+        printf '%s\n%s\n' "$$IMPORT_MINIO_ACCESS_KEY" "$$IMPORT_MINIO_SECRET_KEY" |
+          mcli admin user add store >/dev/null
+        mcli admin policy attach store kcr-import --user "$$IMPORT_MINIO_ACCESS_KEY" >/dev/null
+
+  import-api:
+    environment: *archive
+    networks: [default, archive]
+    depends_on:
+      silo-init:
+        condition: service_completed_successfully
+
+networks:
+  archive:
+    internal: true
+
+volumes:
+  silo_data:

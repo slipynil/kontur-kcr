@@ -101,6 +101,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /imports/snapshots:
+    get:
+      tags: [Imports]
+      operationId: listSnapshotImports
+      summary: История загрузок срезов для администратора
+      description: |
+        Все пакеты SNAPSHOT, включая ошибочные и отменённые, по убыванию created_at и id.
+        Читается только журнал Import DB. Наличие исходника в S3-архиве проверяется при скачивании.
+      parameters:
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/AdminRoleHeader'
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}
+      - name: page_size
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: Страница журнала срезов.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotImportPage'
+        '400':
+          description: Некорректные параметры страницы (INVALID_IMPORT_REQUEST).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/ArchiveForbidden'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
   /imports/{batch_id}:
     get:
       tags:
@@ -139,6 +176,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /imports/{batch_id}/original.xlsx:
+    get:
+      tags: [Imports]
+      operationId: downloadImportOriginal
+      summary: Скачать исходную книгу среза из закрытого архива
+      description: |
+        Только ADMIN и только SNAPSHOT. Проверяется SHA-256 по записи пакета.
+        Рабочая копия и отчёт об ошибках не заменяют исходник.
+      parameters:
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/AdminRoleHeader'
+      - name: batch_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Принятый файл без изменений.
+          headers:
+            Content-Disposition:
+              description: Вложение с безопасным именем файла и именем в UTF-8 (filename*).
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, const: no-store}
+            X-Content-Type-Options:
+              schema: {type: string, const: nosniff}
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '400':
+          description: Некорректный UUID пакета (INVALID_IMPORT_ID).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/ArchiveForbidden'
+        '404':
+          description: Пакет среза, его хеш или исходник не найден (IMPORT_ORIGINAL_NOT_FOUND).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
   /imports/{batch_id}/errors.xlsx:
     get:
       tags:
@@ -258,11 +340,50 @@ components:
       name: X-User-Id
       in: header
       required: true
-      description: Пользователь, загрузивший файл; проставляется Gateway.
+      description: Инициатор запроса; проставляется Gateway.
       schema:
         type: string
         format: uuid
+    AdminRoleHeader:
+      name: X-User-Role
+      in: header
+      required: true
+      description: Роль из проверенного контекста Gateway.
+      schema: {type: string, const: ADMIN}
+  responses:
+    ArchiveForbidden:
+      description: Архив доступен только администратору (FORBIDDEN).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ImportUnavailable:
+      description: Import DB недоступна, архив не настроен, недоступен или хеш не совпал (IMPORT_UNAVAILABLE).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
+    SnapshotImportPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, filename, selected_quarter, snapshot_date, status, created_at]
+            additionalProperties: false
+            properties:
+              id: {type: string, format: uuid}
+              filename: {type: string}
+              selected_quarter: {type: string, pattern: '^\d{4}_Q[1-4]$'}
+              snapshot_date: {type: string, format: date}
+              status: {type: string, enum: [PROCESSING, COMPLETED, ROLLED_BACK, FAILED]}
+              created_at: {type: string, format: date-time}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        page_size: {type: integer, minimum: 1, maximum: 100}
+        total: {type: integer, minimum: 0}
     Error:
       type: object
       required:

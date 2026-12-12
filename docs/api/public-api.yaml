@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Контур КЦР — Публичное API (внешний контур)
-  version: 1.10.0
+  version: 1.11.0
   summary: Единое внешнее API системы «Контур КЦР» через Gateway / Identity Service.
   description: 'Актуальные правила — spec.md 1.8 и ADR-0002 (уточнения пользователя от 05.11.2026).
 
@@ -1162,6 +1162,85 @@ paths:
                 $ref: '#/components/schemas/Error'
       x-roles:
       - ADMIN
+  /api/v1/imports/snapshots:
+    get:
+      tags: [Imports]
+      operationId: listSnapshotImports
+      summary: История загрузок срезов
+      description: |
+        Все пакеты SNAPSHOT, включая ошибочные и отменённые, от новых к старым
+        (created_at DESC, затем id DESC). Наличие исходника проверяется при скачивании.
+      x-roles: [ADMIN]
+      parameters:
+      - name: page
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница загрузок без данных клиентов и ссылок на хранилище.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotImportPage'
+        '400':
+          description: Некорректная пагинация (`INVALID_IMPORT_REQUEST`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
+  /api/v1/imports/{batch_id}/original.xlsx:
+    get:
+      tags: [Imports]
+      operationId: downloadImportOriginal
+      summary: Скачать исходный XLSX среза
+      description: |
+        Только для пакетов SNAPSHOT. Возвращает исходный файл после проверки SHA-256,
+        без перенаправления в хранилище. Статус обработки и откат не влияют на скачивание.
+      x-roles: [ADMIN]
+      parameters:
+      - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Исходный файл среза.
+          headers:
+            Content-Disposition:
+              description: Вложение с безопасным именем, включая вариант filename* в UTF-8.
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400':
+          description: Некорректный UUID пакета (`INVALID_IMPORT_ID`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Исходник не найден (`IMPORT_ORIGINAL_NOT_FOUND`). Одинаково для реестра, неизвестного пакета и отсутствующего файла.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
   /api/v1/imports/{batch_id}:
     get:
       tags:
@@ -1305,6 +1384,18 @@ components:
         maximum: 100
         default: 20
   responses:
+    Unauthorized:
+      description: Отсутствует или недействителен Bearer JWT.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ImportUnavailable:
+      description: Сервис импорта или база недоступны. При скачивании также возможны отключение архива, сбой чтения или нарушение целостности файла (`IMPORT_UNAVAILABLE`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Forbidden:
       description: Роль не имеет доступа к операции.
       content:
@@ -2468,6 +2559,26 @@ components:
         assigned_at:
           type: string
           format: date-time
+    SnapshotImportPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, filename, selected_quarter, snapshot_date, status, created_at]
+            additionalProperties: false
+            properties:
+              id: { type: string, format: uuid }
+              filename: { type: string }
+              selected_quarter: { type: string, pattern: '^\d{4}_Q[1-4]$' }
+              snapshot_date: { type: string, format: date }
+              status: { type: string, enum: [PROCESSING, COMPLETED, ROLLED_BACK, FAILED] }
+              created_at: { type: string, format: date-time }
     ImportBatch:
       type: object
       description: Пакет импорта и результаты. Квартал и дата присутствуют для SNAPSHOT.

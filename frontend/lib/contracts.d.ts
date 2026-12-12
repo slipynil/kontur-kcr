@@ -238,6 +238,18 @@ export type ImportBatch = {
   | { import_type: "SNAPSHOT"; selected_quarter: string; snapshot_date: string }
 );
 
+export type SnapshotImport = Pick<
+  Extract<ImportBatch, { import_type: "SNAPSHOT" }>,
+  "id" | "filename" | "selected_quarter" | "snapshot_date" | "status" | "created_at"
+>;
+
+export type SnapshotImportPage = {
+  items: SnapshotImport[];
+  page: number;
+  page_size: number;
+  total: number;
+};
+
 export type AssistantSummaryResponse = {
   kcr_code: string;
   summary: string;

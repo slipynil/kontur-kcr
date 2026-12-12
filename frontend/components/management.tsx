@@ -8,6 +8,7 @@ import { newRequestId, queryString, readSession, request } from '@/lib/api';
 import { includeImport, readImportHistory, rememberImport } from '@/lib/import-history';
 import type { ImportBatch, ImportErrorRow, User, UserListResponse, Role } from '@/lib/contracts';
 import { DateField } from './date-field';
+import { SnapshotArchive } from './snapshot-archive';
 import { displayDate, Feedback, Pager, QuarterInput, quarterName, quarterPattern, useAction, useResource } from './api-ui';
 import { Badge, ConfirmActions, EmptyState, Metrics, Modal, PageHeader } from './presentation';
 
@@ -79,6 +80,7 @@ export function Users() {
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const invalidIdMessage = 'ID пакета должен быть UUID, например 3f2504e0-4f89-41d4-9a0c-0305e82c3301';
 
 function ImportHistory({ userId, batch }: { userId: string; batch?: ImportBatch }) {
   const [saved] = useState(() => readImportHistory(userId));
@@ -206,19 +208,22 @@ function ImportErrors({ errors }: { errors: ImportErrorRow[] }) {
 function ImportReports() {
   const router = useRouter();
   const batchId = useSearchParams().get('batch') || '';
-  const userId = readSession()?.user.id;
+  const validId = uuidPattern.test(batchId);
+  const user = readSession()?.user;
+  const [archivePage, setArchivePage] = useState(1);
   const [draft, setDraft] = useState<{ batch: string; value: string }>({ batch: batchId, value: batchId });
   const [idError, setIdError] = useState<{ batch: string; message: string } | null>(null);
   const [revision, setRevision] = useState(0);
   const [rollbackId, setRollbackId] = useState<string | null>(null);
   const action = useAction();
   const operations = useRef<Record<string, string>>({});
-  const report = useResource<ImportBatch>(batchId ? `/imports/${encodeURIComponent(batchId)}` : null, revision, true);
+  const report = useResource<ImportBatch>(validId ? `/imports/${encodeURIComponent(batchId)}` : null, revision, true);
   const batch = report.data;
   const errors = batch?.error_log ?? [];
   const processing = batch?.status === 'PROCESSING';
   const showRollback = !!batch && batch.id === rollbackId;
   const id = draft.batch === batchId ? draft.value : batchId;
+  const urlError = batchId && !validId && id === batchId ? invalidIdMessage : undefined;
   function refresh() { setRevision(value => value + 1); }
 
   function rollback() {
@@ -239,7 +244,7 @@ function ImportReports() {
       event.preventDefault();
       const value = id.trim();
       if (!value || !uuidPattern.test(value)) {
-        setIdError({ batch: batchId, message: !value ? 'Введите ID пакета' : 'ID пакета должен быть UUID, например 3f2504e0-4f89-41d4-9a0c-0305e82c3301' });
+        setIdError({ batch: batchId, message: !value ? 'Введите ID пакета' : invalidIdMessage });
         return;
       }
       setIdError(null); action.reset();
@@ -250,9 +255,9 @@ function ImportReports() {
         setDraft({ batch: batchId, value: event.target.value }); setIdError(null);
       }} /></label>
       <button className="button primary">Открыть отчёт</button>
-      <Feedback error={idError?.batch === batchId ? idError.message : undefined} />
+      <Feedback error={idError?.batch === batchId ? idError.message : urlError} />
     </form>
-    {batchId && <section className="report-result" aria-label="Данные отчёта">
+    {validId && <section className="report-result" aria-label="Данные отчёта">
       <div className="section-header">
         <div>{batch && <><h2>{batch.filename}</h2>
           <p>{importTypes[batch.import_type]}
@@ -290,7 +295,9 @@ function ImportReports() {
         </Modal>
       </>}
     </section>}
-    {userId && <ImportHistory key={`${userId}:${batchId}`} userId={userId} batch={batch} />}
+    {user?.role === 'ADMIN' && <SnapshotArchive key={`archive:${user.id}:${batchId}`} batch={batch}
+      page={archivePage} onPageChange={setArchivePage} />}
+    {user && <ImportHistory key={`${user.id}:${batchId}`} userId={user.id} batch={batch} />}
   </>;
 }
 

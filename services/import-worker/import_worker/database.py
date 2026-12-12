@@ -7,7 +7,15 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from import_worker.models import Batch, ImportErrorRow, ImportParameters, Status
+from import_worker.models import (
+    Batch,
+    ImportErrorRow,
+    ImportParameters,
+    ImportType,
+    SnapshotImport,
+    SnapshotImportPage,
+    Status,
+)
 
 APPLY_LOCK = 0x494D504F5254
 
@@ -148,6 +156,44 @@ async def report(db: AsyncSession, batch: ImportBatch) -> Batch:
     result = Batch.model_validate(batch, from_attributes=True)
     result.error_log = [ImportErrorRow.model_validate(row, from_attributes=True) for row in errors]
     return result
+
+
+async def snapshot_page(db: AsyncSession, page: int, page_size: int) -> SnapshotImportPage:
+    # Project only the journal fields: apply_payload and error rows can be large.
+    snapshots = ImportBatch.import_type == ImportType.SNAPSHOT
+    total = await db.scalar(select(func.count()).select_from(ImportBatch).where(snapshots))
+    rows = await db.execute(
+        select(
+            ImportBatch.id,
+            ImportBatch.filename,
+            ImportBatch.selected_quarter,
+            ImportBatch.snapshot_date,
+            ImportBatch.status,
+            ImportBatch.created_at,
+        )
+        .where(snapshots)
+        .order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc())
+        .limit(page_size)
+        .offset((page - 1) * page_size)
+    )
+    return SnapshotImportPage(
+        items=[SnapshotImport.model_validate(row, from_attributes=True) for row in rows],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+async def snapshot_original(db: AsyncSession, batch_id: UUID) -> tuple[str, str] | None:
+    result = await db.execute(
+        select(ImportBatch.filename, ImportBatch.file_sha256).where(
+            ImportBatch.id == batch_id, ImportBatch.import_type == ImportType.SNAPSHOT
+        )
+    )
+    row = result.one_or_none()
+    if row is None or not row.file_sha256:
+        return None
+    return row.filename, row.file_sha256
 
 
 async def add_errors(db: AsyncSession, batch: ImportBatch, errors: list[ImportErrorRow]) -> None:
