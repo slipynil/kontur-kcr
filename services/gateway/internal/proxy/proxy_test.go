@@ -317,3 +317,43 @@ func TestAssistantCancellation(t *testing.T) {
 		t.Fatal("proxy did not finish")
 	}
 }
+
+func TestSnapshotArchiveErrors(t *testing.T) {
+	const original = "/api/v1/imports/22222222-2222-2222-2222-222222222222/original.xlsx"
+	const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	for _, tt := range []struct {
+		name, path      string
+		upstreamStatus  int
+		mediaType, body string
+		status          int
+		want            string
+	}{
+		{"missing", original, 404, "application/json", `{"code":"IMPORT_ORIGINAL_NOT_FOUND","message":"Не найден"}`, 404, "IMPORT_ORIGINAL_NOT_FOUND"},
+		{"outage", original, 503, "application/json", `{"code":"IMPORT_UNAVAILABLE","message":"Архив недоступен"}`, 503, "Архив недоступен"},
+		{"redirect", original, 307, "text/html", "private", 503, "IMPORT_UNAVAILABLE"},
+		{"inline", original, 200, xlsx, "private", 503, "IMPORT_UNAVAILABLE"},
+		{"not JSON", "/api/v1/imports/snapshots", 500, "text/plain", "private", 503, "IMPORT_UNAVAILABLE"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tt.mediaType)
+				w.Header().Set("Location", "https://private.invalid/")
+				w.Header().Set("Content-Disposition", "inline")
+				w.WriteHeader(tt.upstreamStatus)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer upstream.Close()
+			url := upstream.URL
+			upstreams, err := New(slog.Default(), time.Second, url, url, url, url, url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			upstreams.Handler(ServiceSnapshotArchive).ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.path, http.NoBody))
+			if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.want) || strings.Contains(w.Body.String(), "private") ||
+				w.Header().Get("Location") != "" || w.Header().Get("Content-Disposition") != "" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status = %d, headers = %v, body = %s", w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+}

@@ -53,7 +53,7 @@
 | identity-db, clients-db, import-db, operator-work-db, client-history-db | `postgres:17` |
 | rabbitmq | `rabbitmq:4` |
 
-Для архива исходных XLSX подключите доступный Import API сервер MinIO. Параметры `IMPORT_MINIO_*` передаются только в `import-api` из `server/.env`. Бакет создаётся и резервируется отдельно от Compose. Инструкция по ключам и проверке загрузки находится в [документации Import Worker](../services/import-worker/README.md#архив-исходных-xlsx-в-minio).
+Архив исходных XLSX подключается по желанию. См. [настройку Silo и локальную проверку](#архив-срезов-в-silo).
 
 ИИ-помощник `ai-assistent` включён в Compose как отдельный сервис без БД и
 томов. Стек — Node.js 26.12, TypeScript, Vercel AI SDK 7 и встроенный MCP
@@ -74,6 +74,95 @@ Client History хранит хронику взаимодействия клие
 Миграции: Python-сервисы — one-shot контейнеры `alembic upgrade head` из тех же
 образов (пересоздаются при смене образа); gateway — `migrate/migrate` с
 SQL-файлами из `services/gateway/migrations`, которые CI кладёт рядом с compose.
+
+## Архив срезов в Silo
+
+На общем сервере используйте **отдельный закрытый [Silo](https://silo.pgsty.com/download/)**.
+Создайте бакет, запретите анонимный доступ и выдайте отдельному пользователю
+[права Import API](../services/import-worker/README.md#архив-исходных-xlsx-в-minio).
+В `server/.env` задайте четыре `IMPORT_MINIO_*`: адрес S3 по HTTPS (без пути
+и ключей), бакет и пару ключей. Не передавайте приложению root-ключи.
+Пересоздайте `import-api` после изменения настроек. Существующему пользователю
+для скачивания понадобится также `s3:GetObject` на `imports/*`.
+
+Пустая конфигурация сохраняет прежний импорт без архива. Для переноса
+архива скопируйте исходники без переименования, сверьте SHA-256 с Import DB
+и только затем переключите endpoint. Откат импорта не удаляет объекты.
+Настройте срок хранения, резервирование и проверку восстановления бакета
+отдельно от БД. Не публикуйте S3, консоль или внутренний Import API через прокси.
+
+### Локальная проверка Silo
+
+`server/compose.silo.yaml` предназначен только для отдельного тестового проекта
+с синтетическими данными. CI его не использует: запуск базового Compose с
+`--remove-orphans` в том же проекте удалит контейнеры этого дополнения.
+В обычном стеке без дополнительного файла ничего не меняется.
+
+Пример из корня репозитория в чистом Bash. Ключи нужны и для повторного
+запуска, не выводите `docker compose config` без `--quiet`:
+
+```bash
+export SILO_ROOT_USER=kcr-local-admin IMPORT_MINIO_ACCESS_KEY=kcr-local-import
+export SILO_ROOT_PASSWORD="$(openssl rand -hex 32)"
+export IMPORT_MINIO_SECRET_KEY="$(openssl rand -hex 32)"
+dc() {
+  docker compose -p kcr-silo-test --env-file services/import-worker/.env.example \
+    -f services/import-worker/compose.yaml -f server/compose.silo.yaml "$@"
+}
+dc config --quiet
+dc up -d --build import-api
+dc ps -a
+```
+
+Контейнер `silo-init` должен завершиться с кодом 0 до запуска API. Он создаёт
+закрытый бакет (по умолчанию `kontur-kcr-imports`) и выдаёт права только
+для импорта. Silo слушает `http://silo:9000` в отдельной внутренней сети
+без публикации портов. Консоль выключена. Данные хранятся в томе `silo_data`.
+
+Проверка записи, чтения и запрета анонимного доступа без Gateway:
+
+```bash
+dc exec -T import-api python - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import urlopen
+from uuid import uuid4
+
+from openpyxl import Workbook
+from import_worker.config import MinioSettings
+from import_worker.storage import UploadArchive
+
+settings = MinioSettings.from_env()
+assert settings and settings.url == "http://silo:9000"
+archive = UploadArchive(settings)
+with TemporaryDirectory() as tmp:
+    batch = uuid4()
+    path = Path(tmp) / f"{batch}.xlsx"
+    Workbook().save(path)
+    archive.save(path)
+    try:
+        assert archive.read_original(batch, path.stat().st_size) == path.read_bytes()
+        try:
+            urlopen(f"{settings.url}/{settings.bucket}/imports/{path.name}", timeout=5).close()
+        except HTTPError as exc:
+            assert exc.code == 403
+        else:
+            raise RuntimeError("Объект доступен анонимно")
+    finally:
+        archive.discard(path)
+print("OK")
+PY
+dc down
+```
+
+`down` сохраняет том; не используйте `down -v` для нужных данных.
+Для сквозной проверки поднимите **отдельный локальный полный стек** с теми же
+ключами, добавив `-f server/compose.silo.yaml` последним после
+`-f server/compose.yaml -f server/compose.build.yaml`. После настройки тестового
+администратора и E2E запустите
+`E2E_SNAPSHOT_ARCHIVE=1 npm run test:e2e -- --workers 1 tests/snapshot-archive.e2e.ts`.
+Тест откатывает последнюю загрузку, поэтому не запускайте его на общем стенде.
 
 ## Деплой ИИ-помощника
 

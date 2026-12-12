@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -21,11 +22,12 @@ import (
 
 // Имена внутренних сервисов.
 const (
-	ServiceClients       = "clients"
-	ServiceImport        = "import"
-	ServiceOperatorWork  = "operator-work"
-	ServiceAssistant     = "assistant"
-	ServiceClientHistory = "client-history"
+	ServiceClients         = "clients"
+	ServiceImport          = "import"
+	ServiceSnapshotArchive = "snapshot-archive"
+	ServiceOperatorWork    = "operator-work"
+	ServiceAssistant       = "assistant"
+	ServiceClientHistory   = "client-history"
 )
 
 // Заголовки идентичности для внутренних сервисов; Gateway проставляет их сам
@@ -65,11 +67,12 @@ func New(
 	clientsURL, importURL, operatorWorkURL, assistantURL, clientHistoryURL string,
 ) (*Upstreams, error) {
 	services := map[string]string{
-		ServiceClients:       clientsURL,
-		ServiceImport:        importURL,
-		ServiceOperatorWork:  operatorWorkURL,
-		ServiceAssistant:     assistantURL,
-		ServiceClientHistory: clientHistoryURL,
+		ServiceClients:         clientsURL,
+		ServiceImport:          importURL,
+		ServiceSnapshotArchive: importURL,
+		ServiceOperatorWork:    operatorWorkURL,
+		ServiceAssistant:       assistantURL,
+		ServiceClientHistory:   clientHistoryURL,
 	}
 	transport := &http.Transport{
 		Proxy: nil,
@@ -142,7 +145,13 @@ func (u *Upstreams) HandlerFunc(service string) http.HandlerFunc {
 func newReverseProxy(log *slog.Logger, name string, target *url.URL, transport http.RoundTripper) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetXForwarded()
+			if name == ServiceSnapshotArchive {
+				// Архиву нужны только заголовки проверенной идентичности, не JWT и cookie.
+				pr.Out.Header = make(http.Header)
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			} else {
+				pr.SetXForwarded()
+			}
 			pr.Out.Host = target.Host
 			pr.Out.URL.Scheme = target.Scheme
 			pr.Out.URL.Host = target.Host
@@ -161,12 +170,47 @@ func newReverseProxy(log *slog.Logger, name string, target *url.URL, transport h
 			if name == ServiceAssistant {
 				code = "ASSISTANT_UNAVAILABLE"
 			}
+			if name == ServiceSnapshotArchive {
+				w.Header().Set("Cache-Control", "no-store")
+				code = "IMPORT_UNAVAILABLE"
+			}
 			httpx.WriteError(w, http.StatusServiceUnavailable, code,
 				"Сервис временно недоступен, повторите позже")
 		},
 		Transport: transport,
 	}
+	if name == ServiceSnapshotArchive {
+		rp.ModifyResponse = snapshotResponse
+	}
 	return rp
+}
+
+// Архив возвращает JSON либо сам XLSX, но не ссылку или редирект в хранилище.
+func snapshotResponse(res *http.Response) error {
+	if res.StatusCode != http.StatusOK && res.StatusCode < http.StatusBadRequest {
+		return errors.New("unexpected archive status")
+	}
+	header := make(http.Header)
+	header.Set("Cache-Control", "no-store")
+	header.Set("X-Content-Type-Options", "nosniff")
+	contentType, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if res.StatusCode == http.StatusOK && strings.HasSuffix(res.Request.URL.Path, "/original.xlsx") {
+		disposition := res.Header.Get("Content-Disposition")
+		kind, _, parseErr := mime.ParseMediaType(disposition)
+		if err != nil || contentType != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+			parseErr != nil || kind != "attachment" {
+			return errors.New("invalid archive attachment")
+		}
+		header.Set("Content-Disposition", disposition)
+	} else if err != nil || contentType != "application/json" {
+		return errors.New("invalid archive JSON response")
+	}
+	header.Set("Content-Type", contentType)
+	if size := res.Header.Get("Content-Length"); size != "" {
+		header.Set("Content-Length", size)
+	}
+	res.Header = header
+	return nil
 }
 
 // rewritePath переводит публичный путь /api/v1/... во внутренний /internal/v1/...

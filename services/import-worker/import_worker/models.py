@@ -73,6 +73,22 @@ class Batch(ImportParameters):
     error_log: list[ImportErrorRow] = Field(default_factory=list)
 
 
+class SnapshotImport(BaseModel):
+    id: UUID
+    filename: str
+    selected_quarter: Quarter
+    snapshot_date: date
+    status: Status
+    created_at: datetime
+
+
+class SnapshotImportPage(BaseModel):
+    items: list[SnapshotImport]
+    page: int
+    page_size: int
+    total: int
+
+
 class ClientInput(BaseModel):
     kcr_code: str
     inn: str | None = None
