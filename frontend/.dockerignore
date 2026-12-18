@@ -1,0 +1,12 @@
+# Whitelist: только то, что нужно для npm ci и next build (Dockerfile: COPY . .).
+*
+!package.json
+!package-lock.json
+!next.config.ts
+!proxy.ts
+!tsconfig.json
+!eslint.config.mjs
+!app
+!components
+!lib
+!public

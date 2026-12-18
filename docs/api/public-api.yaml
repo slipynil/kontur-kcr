@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Контур КЦР — Публичное API (внешний контур)
-  version: 1.5.0
+  version: 1.11.0
   summary: Единое внешнее API системы «Контур КЦР» через Gateway / Identity Service.
-  description: 'Актуальные правила — spec.md 1.5 и ADR-0002 (уточнения пользователя от 05.11.2026).
+  description: 'Актуальные правила — spec.md 1.8 и ADR-0002 (уточнения пользователя от 05.11.2026).
 
     Квартал выбирается пользователем при загрузке; дата файла и имя листа не назначают его автоматически.
 
@@ -19,7 +19,7 @@ info:
     Rollback только последнего пакета; удаление клиента очищает его работу; удаление квартала сохраняет остальные
     кварталы и общую историю.
 
-    ИИ использует облачный API стороннего провайдера; конкретные функции отложены до отдельного обсуждения.
+    ИИ использует облачный API стороннего провайдера; операции ассистента только на чтение (ADR-0022, spec.md §3.4).
 
 
     Публичные операции требуют Bearer JWT; ADMIN управляет импортом/удалением, OPERATOR работает в пуле.
@@ -27,7 +27,24 @@ info:
 
     Уточнения 07.11.2026: ADR-0003; удаление квартала сохраняет остальные кварталы и общую историю работы.
 
-    '
+
+    ADR-0005: динамика сравнивает актуальные остатки разных кварталов, по умолчанию текущий календарный квартал
+    Europe/Moscow и предыдущий.
+
+    ADR-0006: rollback восстанавливает и данные, вручную удалённые после импорта. Локальные команды Clients не означают
+    глобального завершения.
+
+    ADR-0007: числовые диапазоны применяются только к выбранному quarter.
+
+
+    Уточнение 17.11.2026: публикация пула обзвона доступна администратору через публичные маршруты
+    PUT /api/v1/pool/publication и PUT /api/v1/clients/{kcr_code}/publication; опубликованный пул читается
+    через GET /api/v1/pool (spec.md §3.3, «Публикация списка на обзвон»).
+
+
+    Уточнение 27.11.2026 (ADR-0022): операции ассистента согласованы как только чтение — сводка перед звонком,
+    чат по клиенту потоком UI message stream и отбор словами для ADMIN. Ассистент не меняет этапы, статусы,
+    назначения и состав обзвона.'
 servers:
 - url: https://{host}
   description: Единая внешняя точка входа (nginx → Gateway / Identity).
@@ -47,9 +64,10 @@ tags:
 - name: OperatorWork
   description: Рабочее место оператора. Проксируется в Operator Work Service.
 - name: Assistant
-  description: Облачный ИИ; операции являются предложениями до согласования функций.
+  description: ИИ-помощник по данным сервиса (сервис ai-assistent); только чтение, ответы опираются на факты сервиса (ADR-0022).
 security:
 - bearerAuth: []
+# Область видимости клиентских операций для OPERATOR — ADR-0014 и ADR-0018.
 paths:
   /api/v1/auth/login:
     post:
@@ -149,10 +167,12 @@ paths:
       tags:
       - Imports
       operationId: rollbackImport
-      summary: Откатить импорт
-      description: Отменить только последний применённый неотменённый пакет в системе. Созданные данные и связанная
-        работа операторов удаляются; прежние значения обновлённых записей восстанавливаются. Другой пакет -> 409
-        IMPORT_NOT_LATEST. Начатая работа не блокирует откат. Завершение только после согласованной очистки сервисов.
+      summary: Откатить последний пакет
+      description: 'ADR-0006: Восстановить состояние затронутых клиентов до импорта, включая данные, вручную удалённые
+        после пакета. Import проверяет глобальный последний пакет; Clients дополнительно проверяет локальный порядок.
+        Gateway/Import добавляет requested_by из проверенного пользовательского контекста. Публичный успех допустим
+        только после всех участников. Повтор operation_id безопасен; тот же ID с другим payload даёт 409. Восстановительные
+        копии не выдаются Registry API; необратимое уничтожение undo не согласовано.'
       x-roles:
       - ADMIN
       parameters:
@@ -176,27 +196,41 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: Пакет не последний или имеет недопустимый статус.
+          description: OPERATION_ID_CONFLICT, OPERATION_PAYLOAD_CONFLICT, IMPORT_NOT_LATEST, IMPORT_ORDER_UNKNOWN или конфликт целей очистки.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example:
-                code: IMPORT_NOT_LATEST
-                message: Можно отменить только последний применённый пакет
+        '400':
+          description: Некорректная команда.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Координация временно недоступна. Повтор с тем же operation_id продолжает неподтверждённые шаги.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryCommand'
   /api/v1/clients:
     get:
       tags:
       - Clients
       operationId: listClients
+      x-operator-visibility: current-published
       summary: Реестр клиентов
-      description: 'Общая таблица клиентов с фильтрацией (`spec.md` §3.3). Возвращает бизнес-ключ
-
-        `kcr_code` (Код КЦР), признаки, последний срез по кварталу и рассчитанную
-
-        динамику. Один ИНН может иметь несколько Кодов КЦР (`spec.md` §1.2).
-
-        '
+      description: 'ADR-0005: актуальные остатки выбранного quarter и предшествующего исходного квартала. Без quarter
+        используется текущий календарный квартал Europe/Moscow; без одного из периодов dynamics=null. Сумма остатков
+        и категория клиента учитывают все периоды независимо от лимита срезов. Выбранный quarter не скрывает другие
+        кварталы клиента. Оба квартала и числа сравнения возвращаются явно. Активный ответственный берётся из
+        текущего опубликованного цикла обзвона, независимо от квартала сравнения документов.'
       x-roles:
       - ADMIN
       - OPERATOR
@@ -211,19 +245,15 @@ paths:
           pattern: ^\d{4}_Q[1-4]$
       - name: search
         in: query
-        description: Поиск по Коду КЦР или ИНН (`spec.md` §3.3).
+        description: Буквальное вхождение в КЦР или ИНН, без учёта регистра. Символы % и _ не являются шаблонами.
         schema:
           type: string
+          maxLength: 256
         example: '6671'
       - name: dynamics
         in: query
-        description: 'Динамика числа непереданных документов; рассчитывается автоматически
-
-          по журналу изменений статуса передачи документов — две последние
-
-          записи выбранного исходного квартала (`spec.md` §3.3).
-
-          '
+        description: Сравнение актуальных остатков разных исходных кварталов; без quarter применяется календарная
+          пара по умолчанию.
         schema:
           $ref: '#/components/schemas/Dynamics'
         example: GROWING
@@ -235,7 +265,7 @@ paths:
         example: REPEATED
       - name: tags
         in: query
-        description: Признаки клиента, перечисленные через запятую (`spec.md` §3.3).
+        description: Признаки через запятую; клиент должен иметь все выбранные признаки.
         schema:
           type: array
           items:
@@ -249,11 +279,46 @@ paths:
       - $ref: '#/components/parameters/PageSize'
       - name: quarter
         in: query
-        description: Исходный квартал документов для динамики/истории. Без выбора динамика не вычисляется; общий
-          остаток не ограничивается этим параметром.
+        description: Квартал сравнения с предшествующим; по умолчанию текущий календарный квартал Europe/Moscow.
         schema:
           type: string
           pattern: ^\d{4}_Q[1-4]$
+      - name: min_unsubmitted_documents
+        in: query
+        description: Минимум непереданных документов выбранного квартала, включительно. Без quarter используется
+          нынешний календарный квартал Europe/Moscow. Нет периода или процент не определён — запись исключается
+          соответствующим числовым фильтром.
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      - name: max_unsubmitted_documents
+        in: query
+        description: Максимум непереданных документов выбранного квартала, включительно. Без quarter используется
+          нынешний календарный квартал Europe/Moscow. Нет периода или процент не определён — запись исключается
+          соответствующим числовым фильтром.
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      - name: min_unsubmitted_percent
+        in: query
+        description: Минимум процента непереданных документов выбранного квартала, без округления. Без quarter используется
+          нынешний календарный квартал Europe/Moscow. Нет периода или процент не определён — запись исключается
+          соответствующим числовым фильтром.
+        schema:
+          type: number
+          minimum: 0
+          maximum: 100
+      - name: max_unsubmitted_percent
+        in: query
+        description: Максимум процента непереданных документов выбранного квартала, без округления. Без quarter
+          используется нынешний календарный квартал Europe/Moscow. Нет периода или процент не определён — запись
+          исключается соответствующим числовым фильтром.
+        schema:
+          type: number
+          minimum: 0
+          maximum: 100
       responses:
         '200':
           description: Страница реестра.
@@ -262,34 +327,73 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClientListResponse'
         '400':
-          $ref: '#/components/responses/ValidationError'
+          description: Некорректные или неподдерживаемые параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Сервис назначений недоступен или вернул некорректные данные.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'SERVICE_UNAVAILABLE: повторить позже; внутренние сведения БД не раскрываются.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/clients/{kcr_code}/snapshots/history:
     get:
       tags:
       - Clients
       operationId: listSnapshotHistory
+      x-operator-visibility: current-published
       summary: Журнал изменения статуса передачи документов
-      description: 'Append-only журнал: одна запись на каждое новое наблюдение числа непереданных
-
-        документов при импорте (`spec.md` §2.4). Свежие первыми; используется
-
-        карточкой клиента (`spec.md` §4.4) и расчётом динамики.
-
-        '
+      description: >-
+        Свежие даты и исправления возвращаются первыми. Передайте limit и offset либо page и page_size.
+        Если параметры заданы в обоих форматах, limit должен совпасть с page_size, а offset — со смещением страницы.
+        Без параметров возвращаются первые 20 записей. Новый импорт может изменить позиции между запросами страниц.
       x-roles:
       - ADMIN
       - OPERATOR
       parameters:
       - $ref: '#/components/parameters/KcrCode'
-      - $ref: '#/components/parameters/Page'
-      - $ref: '#/components/parameters/PageSize'
+      - name: page
+        in: query
+        description: Номер страницы с единицы.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+      - name: page_size
+        in: query
+        description: Размер страницы.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - name: limit
+        in: query
+        description: Сколько последних записей вернуть.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
       - name: quarter
         in: query
-        description: Исходный квартал документов для динамики/истории. Без выбора динамика не вычисляется; общий
-          остаток не ограничивается этим параметром.
+        description: Исходный квартал истории; без фильтра — все.
         schema:
           type: string
-          pattern: ^\d{4}_Q[1-4]$
+          maxLength: 7
+          pattern: ^(?!0000)[0-9]{4}_Q[1-4]$
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 100000000
       responses:
         '200':
           description: Страница журнала изменений.
@@ -299,72 +403,220 @@ paths:
                 $ref: '#/components/schemas/SnapshotHistoryResponse'
         '404':
           $ref: '#/components/responses/NotFound'
+        '400':
+          description: Некорректные или неподдерживаемые параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'SERVICE_UNAVAILABLE: повторить позже; внутренние сведения БД не раскрываются.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/clients/{kcr_code}/take:
     post:
       tags:
       - OperatorWork
       operationId: takeClient
+      x-operator-visibility: current-published
       summary: Взять или перезакрепить клиента на себя
-      description: 'Взять/перезакрепить клиента себе в выбранном work_quarter. Другой ответственный сам по себе
-        не препятствует операции.
-
-        Если существует действующее ожидание (business_date < wait_until), сохраняются WAIT_DEADLINE и тот же оператор,
-        даже при смене квартала.
-
-        Другой оператор получает 409 CLIENT_WAIT_DEADLINE_ACTIVE. Запрос того же ответственного идемпотентен.
-
-        По наступлении даты при остатке документов ожидание нормализуется в POOL без активного назначения; клиент
-        доступен для взятия.
-
-        Срок не продлевается автоматически. Проверка даты, нормализация и назначение атомарны; business_date — Europe/Moscow.
-
-        Исторический квартал нельзя сделать текущим запросом take; 409 INVALID_STATE. Удалённые данные недоступны.
-
-        '
+      description: |
+        Опубликованный клиент закрепляется сразу, включая смену ответственного у занятого клиента.
+        Действующий WAIT_DEADLINE, смена назначения и исторический цикл дают 409.
+        Повтор старого запроса по его request_id может вернуть сохранённый результат обработки.
       x-roles:
       - OPERATOR
       parameters:
       - $ref: '#/components/parameters/WorkQuarter'
       - $ref: '#/components/parameters/KcrCode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TakeRequest'
       responses:
         '200':
-          description: Клиент закреплён за текущим оператором.
+          description: Клиент закреплён за текущим оператором либо возвращён результат старого запроса.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TakeResponse'
+                oneOf:
+                - $ref: '#/components/schemas/TakeResponse'
+                - $ref: '#/components/schemas/ReassignmentRequest'
+        '202':
+          description: Повтор ранее созданного запроса, который ещё ожидает решения.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReassignmentRequest'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: Ещё действует WAIT_DEADLINE, либо указан исторический/недопустимый цикл.
+          description: Конфликт состояния или действующий срок ожидания.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example:
-                code: CLIENT_WAIT_DEADLINE_ACTIVE
-                message: Срок ожидания, установленный оператором, ещё не наступил
-                details:
-                  work_quarter: 2026_Q2
-                  wait_source_work_quarter: 2026_Q1
-                  stage: WAIT_DEADLINE
-                  wait_until: '2026-07-15'
-                  operator_name: petrov
+  /api/v1/reassignment-notifications:
+    get:
+      operationId: listReassignmentNotifications
+      x-operator-visibility: current-published
+      summary: Получить входящие и отправленные запросы
+      x-roles: [OPERATOR]
+      parameters:
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      - name: offset
+        in: query
+        schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Уведомления текущего оператора.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReassignmentRequest'
+  /api/v1/reassignment-notifications/{request_id}/reject:
+    post:
+      operationId: rejectReassignment
+      x-operator-visibility: current-published
+      summary: Отказать в перезакреплении до истечения часа
+      x-roles: [OPERATOR]
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Запрос отклонён текущим получателем уведомления.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReassignmentRequest'
+        '404':
+          description: Запрос не найден или недоступен оператору.
+        '409':
+          description: Запрос уже завершён.
+  /api/v1/pool/publication:
+    put:
+      tags:
+      - OperatorWork
+      operationId: publishPool
+      summary: Опубликовать выбранных клиентов на обзвон
+      description: 'spec.md §3.3 «Публикация списка на обзвон»: публикация дополняет пул выбранного квартала.
+        Повтор не сбрасывает опубликованные циклы, назначения, сроки и ожидающие запросы. При ошибке у одного
+        клиента весь запрос откатывается. Повторяющиеся коды обрабатываются один раз.'
+      x-roles:
+      - ADMIN
+      parameters:
+      - $ref: '#/components/parameters/WorkQuarter'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PoolPublicationRequest'
+            example:
+              codes:
+              - 6671-0042
+      responses:
+        '204':
+          description: Все выбранные клиенты опубликованы.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Один из клиентов уже имеет более новый цикл; публикация откатилась.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректный список или квартал.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/pool:
+    get:
+      tags:
+      - OperatorWork
+      operationId: listPublishedClients
+      x-operator-visibility: current-published
+      summary: Опубликованный пул выбранного квартала
+      description: Коды клиентов выбранного квартала обзвона и их актуальные ответственные.
+      x-roles:
+      - ADMIN
+      - OPERATOR
+      parameters:
+      - $ref: '#/components/parameters/WorkQuarter'
+      responses:
+        '200':
+          description: Опубликованные клиенты.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PoolResponse'
+        '422':
+          description: Некорректный квартал.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/clients/{kcr_code}/publication:
+    put:
+      tags:
+      - OperatorWork
+      operationId: publishClient
+      summary: Опубликовать клиента для операторов
+      description: Публикация одного клиента в выбранный квартал обзвона; правила совпадают со списком.
+      x-roles:
+      - ADMIN
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - $ref: '#/components/parameters/WorkQuarter'
+      responses:
+        '204':
+          description: Клиент опубликован.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Нельзя опубликовать исторический цикл.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректный квартал.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/clients/{kcr_code}:
     get:
       tags:
       - Clients
       operationId: getClientCard
+      x-operator-visibility: current-published
       summary: Карточка клиента
-      description: 'Карточка с полной историей взаимодействия (`spec.md` §3.3, §4.4): профиль
-
-        и теги, актуальные срезы по кварталам, закрепление, этап. Лента событий и
-
-        журнал изменений статуса передачи документов — подчинёнными эндпоинтами.
-
-        Gateway агрегирует данные Clients Service и Operator Work Service.
-
-        '
+      description: 'ADR-0005: актуальные остатки выбранного quarter и предшествующего исходного квартала. Без quarter
+        используется текущий календарный квартал Europe/Moscow; без одного из периодов dynamics=null. Сумма остатков
+        и категория клиента учитывают все периоды независимо от лимита срезов. Выбранный quarter не скрывает другие
+        кварталы клиента. Оба квартала и числа сравнения возвращаются явно.
+        ADR-0012: Gateway агрегирует карточку — профиль и срезы даёт Clients, рабочие поля (work_quarter, assignment_id,
+        current_stage, assignment, wait_until, wait_source_work_quarter) — Operator Work для текущего цикла (или цикла
+        work_quarter), operator_name Gateway разрешает по Identity DB (логин). Нет действующего цикла — рабочие поля
+        null; недоступность Operator Work срывает ответ целиком со статусом 502, деградации нет.'
       x-roles:
       - ADMIN
       - OPERATOR
@@ -380,8 +632,7 @@ paths:
       - $ref: '#/components/parameters/KcrCode'
       - name: quarter
         in: query
-        description: Исходный квартал документов для динамики/истории. Без выбора динамика не вычисляется; общий
-          остаток не ограничивается этим параметром.
+        description: Квартал сравнения с предшествующим; по умолчанию текущий календарный квартал Europe/Moscow.
         schema:
           type: string
           pattern: ^\d{4}_Q[1-4]$
@@ -394,19 +645,39 @@ paths:
                 $ref: '#/components/schemas/ClientCard'
         '404':
           $ref: '#/components/responses/NotFound'
+        '400':
+          description: Некорректные или неподдерживаемые параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'INVALID_STATE: явный work_quarter указывает на исторический цикл (ответ Operator Work).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 'BAD_GATEWAY: недоступен или некорректен Operator Work; карточка без рабочих полей не
+            отдаётся (ADR-0012).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'SERVICE_UNAVAILABLE: повторить позже; внутренние сведения БД не раскрываются.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     delete:
       operationId: deleteClient
       summary: Удалить клиента целиком
-      description: 'Разрешённая административная очистка выбранных данных. Удаление клиента очищает все его срезы,
-        циклы, события, назначения и сроки.
-
-        Удаление исходного квартала сохраняет остальные кварталы и общую историю взаимодействия. Циклы других кварталов
-        и общие звонки/договорённости не удаляются каскадно.
-
-        Начатая работа оператора не блокирует удаление. Ответ об успехе — только после очистки всех затронутых сервисов
-        и кэшей.
-
-        '
+      description: 'ADR-0006: Удаление клиента очищает его рабочие данные. Удаление исходного квартала сохраняет
+        остальные кварталы, профиль, теги и общую операторскую историю. Отсутствующий объект успешен с нулевыми
+        счётчиками. Gateway/Import добавляет requested_by из проверенного пользовательского контекста. Публичный
+        успех допустим только после всех участников. Повтор operation_id безопасен; тот же ID с другим payload даёт
+        409. Восстановительные копии не выдаются Registry API; необратимое уничтожение undo не согласовано.'
       parameters:
       - name: kcr_code
         in: path
@@ -416,21 +687,49 @@ paths:
       responses:
         '200':
           description: Данные и связанная работа удалены; успех только после межсервисной очистки.
-        '404':
-          description: Объект не найден.
+        '400':
+          description: Некорректная команда.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: OPERATION_PAYLOAD_CONFLICT, IMPORT_NOT_LATEST, IMPORT_ORDER_UNKNOWN или конфликт состояния.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Локальная транзакция отменена; повторить тот же operation_id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       x-roles:
       - ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryCommand'
   /api/v1/clients/{kcr_code}/events:
     get:
       tags:
       - OperatorWork
       operationId: listClientEvents
-      summary: Лента событий клиента
+      x-operator-visibility: current-published
+      summary: Хроника взаимодействия клиента
       description: 'История взаимодействия (звонки, комментарии, письма, смены этапов,
 
-        закрепления), свежие первыми (`spec.md` §3.3, §4.4). Включает события
+        закрепления, передача в обзвон), от новых к старым по дате события (`spec.md` §3.3, §4.4). Комментарий
+        с прошлой датой стоит на своей дате.
 
-        прошлых дат (`historical_event_date`).
+        Чтение выполняет Client History через Gateway (ADR-0020). Поля author_id, created_at, historical_event_date,
+        comment_text, call_result, promised_date, wait_until и stage сохранены для совместимости и помечены
+        устаревшими: они выводятся из полей хроники.
+
+        Отсутствующий в реестре код возвращает 404; клиент без истории — пустую страницу.
 
 
         История обычно сохраняется, но удаляется вместе с явно удалёнными данными клиента/квартала и при последнем
@@ -463,20 +762,17 @@ paths:
       tags:
       - OperatorWork
       operationId: createClientEvent
-      summary: Добавить событие клиента
-      description: 'Для нового звонка/смены этапа/закрепления обязателен work_quarter текущего цикла.
-
-        NULL разрешён для старого комментария без установленного цикла.
-
-        Добавление события в ленту: результат звонка, комментарий прошлой даты
-
-        (с ручной датой `historical_event_date`) и другие типы событий
-
-        (`spec.md` §3.3, §2.4).
-
-
-        История обычно сохраняется, но удаляется вместе с явно удалёнными данными клиента/квартала и при последнем
-        rollback.'
+      x-operator-visibility: current-published
+      summary: Добавить звонок, комментарий или прошлый комментарий
+      description: |
+        Сохранить звонок по назначению из формы. После перезакрепления автор может
+        записать факт звонка в текущем цикле, без изменения этапа и срока.
+        Если назначение актуально, будущий срок ожидания применяется вместе со звонком.
+        Прошлый комментарий хранит время события отдельно от времени записи.
+        Комментарий текущего цикла (COMMENT) сохраняется без прошедшей даты.
+        Назначение, этап и срок ожидания при этом сохраняются.
+        Повтор с тем же request_id и данными возвращает сохранённое событие.
+        Запись обрабатывает Operator Work; в хронике карточки факт появляется после сохранения (ADR-0020).
       x-roles:
       - ADMIN
       - OPERATOR
@@ -487,7 +783,16 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ClientEventCreate'
+              oneOf:
+              - $ref: '#/components/schemas/CallEventCreate'
+              - $ref: '#/components/schemas/HistoricalCommentCreate'
+              - $ref: '#/components/schemas/CommentCreate'
+              discriminator:
+                propertyName: event_type
+                mapping:
+                  CALL_RESULT: '#/components/schemas/CallEventCreate'
+                  HISTORICAL_COMMENT: '#/components/schemas/HistoricalCommentCreate'
+                  COMMENT: '#/components/schemas/CommentCreate'
             example:
               event_type: CALL_RESULT
               work_quarter: 2026_Q1
@@ -495,24 +800,44 @@ paths:
               promised_date: '2026-02-10'
               comment_text: Договорились передать оригиналы до 10 февраля
       responses:
-        '201':
-          description: Событие создано.
+        '200':
+          description: Событие уже было сохранено.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ClientEvent'
-        '400':
-          $ref: '#/components/responses/ValidationError'
+                oneOf:
+                - $ref: '#/components/schemas/SavedCallEvent'
+                - $ref: '#/components/schemas/SavedHistoricalComment'
+                - $ref: '#/components/schemas/SavedCommentEvent'
+        '201':
+          description: Событие сохранено. Для звонка в ответе также есть wait_applied.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/SavedCallEvent'
+                - $ref: '#/components/schemas/SavedHistoricalComment'
+                - $ref: '#/components/schemas/SavedCommentEvent'
+        '403':
+          description: Запись доступна только оператору.
         '404':
-          $ref: '#/components/responses/NotFound'
+          description: Клиент недоступен.
+        '409':
+          description: Конфликт ID запроса, назначения или квартального цикла.
+        '422':
+          description: Некорректные данные, дата события или дата ожидания.
+
   /api/v1/assistant/summary/{kcr_code}:
     get:
       tags:
       - Assistant
       operationId: getAssistantSummary
-      summary: Сводка «Контекст перед звонком» [Функции не согласованы]
-      description: Предложение API; конкретная функция и её приёмочные критерии отложены до отдельного обсуждения.
-        Модель вызывается через облачный API стороннего провайдера. Удалённые данные исключаются из контекста.
+      x-operator-visibility: current-published
+      summary: Сводка «Контекст перед звонком»
+      description: 'Сводка из 5–7 пунктов по фактам сервиса: непереданные документы и их периоды, изменение к прошлому
+        срезу, какой по счёту предстоит звонок, когда звонили в прошлый раз, что и к какому сроку обещал клиент и
+        выполнены ли обещания. Модель вызывается через облачный API стороннего провайдера. Удалённые данные исключаются
+        из контекста.'
       x-roles:
       - ADMIN
       - OPERATOR
@@ -527,18 +852,31 @@ paths:
                 $ref: '#/components/schemas/AssistantSummaryResponse'
         '404':
           $ref: '#/components/responses/NotFound'
-      x-status: proposal-pending-ai-scope
+        '503':
+          description: 'ASSISTANT_UNAVAILABLE: облачный провайдер или внутренний сервис недоступен; повторить позже.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/assistant/filter-query:
     post:
       tags:
       - Assistant
       operationId: assistantFilterQuery
-      summary: Отбор словами [Функции не согласованы]
-      description: Предложение API; конкретная функция и её приёмочные критерии отложены до отдельного обсуждения.
-        Модель вызывается через облачный API стороннего провайдера. Удалённые данные исключаются из контекста.
+      summary: Приоритетный список клиентов на обзвон по запросу словами
+      description: 'Критерии запроса переводятся в фильтры реестра (`GET /api/v1/clients`); отбор выполняет Clients
+        Service, а не модель. Условия без фильтра в реестре — исключение признака и наличие ответственного — применяет
+        сервис ассистента. Модель формулирует причину попадания клиента только по фактам отобранной записи.
+
+
+        `criteria` возвращает применённые условия, `not_applied` — условия запроса, которые отбор не учёл. Список
+        ничего не публикует: передача операторам остаётся отдельным действием администратора.
+
+
+        Если критерии не определены, операция отвечает `422 INPUT_REQUIRED` с вопросом и формами; запрос повторяется
+        с ответом. Удалённые данные исключаются из контекста.'
       x-roles:
       - ADMIN
-      - OPERATOR
       requestBody:
         required: true
         content:
@@ -546,10 +884,11 @@ paths:
             schema:
               $ref: '#/components/schemas/FilterQueryRequest'
             example:
-              query: Не VIP, непереданных >25%, без изменений
+              query: Не VIP, непереданных >25%, без изменений, ещё не в работе
+              limit: 200
       responses:
         '200':
-          description: Подобранные клиенты с причинами соответствия.
+          description: Отобранные клиенты с причинами соответствия.
           content:
             application/json:
               schema:
@@ -563,45 +902,207 @@ paths:
               example:
                 code: INVALID_QUERY
                 message: Не удалось разобрать текст запроса
-      x-status: proposal-pending-ai-scope
-  /api/v1/assistant/chat:
+        '422':
+          description: 'INPUT_REQUIRED: критерии не определены, нужен ответ пользователя. В `details.requests` —
+            формы запроса на ввод.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'ASSISTANT_UNAVAILABLE: облачный провайдер или внутренний сервис недоступен; повторить позже.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/assistant/chat/{kcr_code}:
     post:
       tags:
       - Assistant
       operationId: assistantChat
-      summary: Вопрос по карточке клиента [Функции не согласованы]
-      description: Предложение API; конкретная функция и её приёмочные критерии отложены до отдельного обсуждения.
-        Модель вызывается через облачный API стороннего провайдера. Удалённые данные исключаются из контекста.
+      x-operator-visibility: current-published
+      summary: Вопрос о состоянии и динамике клиента
+      description: 'Ответ на вопрос о текущем состоянии клиента и динамике изменения статуса передачи документов за
+        выбранный период. Ответ передаётся потоком по протоколу UI message stream (AI SDK): тело — Server-Sent Events,
+        каждая строка `data:` несёт часть ответа в JSON, поток завершается маркером `data: [DONE]`.
+
+
+        Части потока: `text-start`, `text-delta`, `text-end` — текст ответа; `start-step`, `finish-step`, `finish` —
+        границы шагов и сообщения; `tool-input-*` и `tool-output-available` — вызовы инструментов чтения и их
+        результаты; `error` — ошибка.
+
+
+        `data-event-references` — в `data` массив ссылок на записи хроники и наблюдений журнала, на которых основан
+        ответ; может быть пустым.
+
+
+        Запрос на ввод (MCP input required): если период не определён, ассистент возвращает вызов клиентского
+        инструмента `request_input` без результата — в `input` один `InputRequest`. Клиент показывает форму по
+        `requested_schema` и передаёт `InputResponse` как результат этого вызова в следующем запросе; сервис
+        повторяет вызов инструмента с ответом. При `decline` и `cancel` ассистент отвечает без недостающих данных.
+
+
+        Client History сохраняет запрос до генерации и завершённый ответ до маркера `finish`. Владелец может
+        прочитать сохранённый диалог через API сессий карточки клиента.
+
+
+        Ответ основан только на фактах сервиса; при нехватке данных ассистент прямо сообщает об этом. Удалённые
+        данные исключаются из контекста.'
       x-roles:
       - ADMIN
       - OPERATOR
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ChatRequest'
-            example:
-              kcr_code: 6671-0042
-              message: Обещал ли клиент передать оригиналы и когда?
       responses:
         '200':
-          description: Ответ ассистента со ссылками на события.
+          description: Поток ответа по протоколу UI message stream.
+          headers:
+            x-vercel-ai-ui-message-stream:
+              required: true
+              schema:
+                type: string
+                const: v1
+              description: Версия протокола потока.
+            cache-control:
+              required: true
+              schema:
+                type: string
+                const: no-cache
+            x-accel-buffering:
+              required: true
+              schema:
+                type: string
+                const: 'no'
+              description: Запрет буферизации для nginx.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Строки Server-Sent Events с частями ответа.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: 'ASSISTANT_UNAVAILABLE: облачный провайдер или внутренний сервис недоступен; повторить позже.'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ChatResponse'
+                $ref: '#/components/schemas/Error'
+  /api/v1/clients/{kcr_code}/assistant/sessions:
+    get:
+      tags: [Assistant]
+      operationId: listAssistantSessions
+      summary: Получить список своих сессий чата
+      description: Сессии от новых к старым по времени последней записи, затем по ID.
+      x-roles: [ADMIN, OPERATOR]
+      x-operator-visibility: current-published
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница сессий владельца.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionPage'
+        '401':
+          description: Требуется авторизация.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
-          $ref: '#/components/responses/NotFound'
-      x-status: proposal-pending-ai-scope
+          description: Карточка клиента недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/clients/{kcr_code}/assistant/sessions/{session_id}:
+    get:
+      tags: [Assistant]
+      operationId: getAssistantSession
+      summary: Прочитать свою сессию чата
+      description: Запросы и сохранённые ответы в порядке приёма.
+      x-roles: [ADMIN, OPERATOR]
+      x-operator-visibility: current-published
+      parameters:
+      - $ref: '#/components/parameters/KcrCode'
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Содержимое сессии.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionDetail'
+        '401':
+          description: Требуется авторизация.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Недостаточно прав.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Карточка недоступна или сессия владельца не найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Некорректные параметры запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище истории или сервис проверки доступа временно недоступен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/v1/imports:
     post:
       tags:
       - Imports
       operationId: uploadImport
-      summary: Загрузить Excel с выбором квартала
-      description: Загрузить REGISTRY/SNAPSHOT. Квартал и дата среза указываются пользователем; дата файла/имя листа
-        не назначают период.
+      summary: Загрузить реестр или срез из Excel
+      description: Квартал и дата обязательны только для SNAPSHOT. Квартал среза выбирает администратор.
       parameters: []
       requestBody:
         required: true
@@ -611,9 +1112,7 @@ paths:
               type: object
               required:
               - file
-              - selected_quarter
               - import_type
-              - snapshot_date
               properties:
                 file:
                   type: string
@@ -631,6 +1130,17 @@ paths:
                 snapshot_date:
                   type: string
                   format: date
+              if:
+                properties:
+                  import_type:
+                    const: SNAPSHOT
+              then:
+                required: [selected_quarter, snapshot_date]
+              else:
+                not:
+                  anyOf:
+                  - required: [selected_quarter]
+                  - required: [snapshot_date]
       responses:
         '202':
           description: Файл принят в обработку.
@@ -639,13 +1149,98 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImportBatch'
         '400':
-          description: Файл не передан или не является `.xlsx`.
+          description: Некорректный файл `.xlsx` или параметры выбранного типа импорта.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище файлов, настроенный архив или Import DB временно недоступны (`IMPORT_UNAVAILABLE`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
       x-roles:
       - ADMIN
+  /api/v1/imports/snapshots:
+    get:
+      tags: [Imports]
+      operationId: listSnapshotImports
+      summary: История загрузок срезов
+      description: |
+        Все пакеты SNAPSHOT, включая ошибочные и отменённые, от новых к старым
+        (created_at DESC, затем id DESC). Наличие исходника проверяется при скачивании.
+      x-roles: [ADMIN]
+      parameters:
+      - name: page
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница загрузок без данных клиентов и ссылок на хранилище.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotImportPage'
+        '400':
+          description: Некорректная пагинация (`INVALID_IMPORT_REQUEST`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
+  /api/v1/imports/{batch_id}/original.xlsx:
+    get:
+      tags: [Imports]
+      operationId: downloadImportOriginal
+      summary: Скачать исходный XLSX среза
+      description: |
+        Только для пакетов SNAPSHOT. Возвращает исходный файл после проверки SHA-256,
+        без перенаправления в хранилище. Статус обработки и откат не влияют на скачивание.
+      x-roles: [ADMIN]
+      parameters:
+      - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Исходный файл среза.
+          headers:
+            Content-Disposition:
+              description: Вложение с безопасным именем, включая вариант filename* в UTF-8.
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400':
+          description: Некорректный UUID пакета (`INVALID_IMPORT_ID`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Исходник не найден (`IMPORT_ORIGINAL_NOT_FOUND`). Одинаково для реестра, неизвестного пакета и отсутствующего файла.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
   /api/v1/imports/{batch_id}:
     get:
       tags:
@@ -673,6 +1268,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImportBatch'
+        '400':
+          description: '`batch_id` не является UUID (INVALID_IMPORT_ID).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Пакет не найден.
           content:
@@ -685,16 +1286,11 @@ paths:
     delete:
       operationId: deleteClientQuarter
       summary: Удалить выбранные квартальные данные
-      description: 'Разрешённая административная очистка выбранных данных. Удаление клиента очищает все его срезы,
-        циклы, события, назначения и сроки.
-
-        Удаление исходного квартала сохраняет остальные кварталы и общую историю взаимодействия. Циклы других кварталов
-        и общие звонки/договорённости не удаляются каскадно.
-
-        Начатая работа оператора не блокирует удаление. Ответ об успехе — только после очистки всех затронутых сервисов
-        и кэшей.
-
-        '
+      description: 'ADR-0006: Удаление клиента очищает его рабочие данные. Удаление исходного квартала сохраняет
+        остальные кварталы, профиль, теги и общую операторскую историю. Отсутствующий объект успешен с нулевыми
+        счётчиками. Gateway/Import добавляет requested_by из проверенного пользовательского контекста. Публичный
+        успех допустим только после всех участников. Повтор operation_id безопасен; тот же ID с другим payload даёт
+        409. Восстановительные копии не выдаются Registry API; необратимое уничтожение undo не согласовано.'
       parameters:
       - name: kcr_code
         in: path
@@ -711,10 +1307,32 @@ paths:
       responses:
         '200':
           description: Данные и связанная работа удалены; успех только после межсервисной очистки.
-        '404':
-          description: Объект не найден.
+        '400':
+          description: Некорректная команда.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: OPERATION_PAYLOAD_CONFLICT, IMPORT_NOT_LATEST, IMPORT_ORDER_UNKNOWN или конфликт состояния.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Локальная транзакция отменена; повторить тот же operation_id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       x-roles:
       - ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryCommand'
 components:
   securitySchemes:
     bearerAuth:
@@ -766,6 +1384,18 @@ components:
         maximum: 100
         default: 20
   responses:
+    Unauthorized:
+      description: Отсутствует или недействителен Bearer JWT.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ImportUnavailable:
+      description: Сервис импорта или база недоступны. При скачивании также возможны отключение архива, сбой чтения или нарушение целостности файла (`IMPORT_UNAVAILABLE`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Forbidden:
       description: Роль не имеет доступа к операции.
       content:
@@ -794,6 +1424,64 @@ components:
             code: VALIDATION_ERROR
             message: Некорректные параметры запроса
   schemas:
+    AssistantMessage:
+      type: object
+      required: [id, role, parts]
+      properties:
+        id: { type: string, minLength: 1 }
+        role: { type: string, enum: [user, assistant] }
+        parts:
+          type: array
+          minItems: 1
+          items: { type: object, additionalProperties: true }
+    AssistantReply:
+      allOf:
+      - $ref: '#/components/schemas/AssistantMessage'
+      - type: object
+        properties:
+          role: { const: assistant }
+    AssistantTurn:
+      type: object
+      required: [id, input, response]
+      properties:
+        id: { type: string, format: uuid }
+        input:
+          $ref: '#/components/schemas/AssistantMessage'
+        response:
+          description: Завершённый ответ или уточнение. Для прерванного запроса значение равно null.
+          oneOf:
+          - $ref: '#/components/schemas/AssistantReply'
+          - type: 'null'
+    AssistantSession:
+      type: object
+      required: [id, kcr_code, user_role, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        kcr_code: { type: string }
+        user_role: { type: string, enum: [ADMIN, OPERATOR] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AssistantSessionDetail:
+      allOf:
+      - $ref: '#/components/schemas/AssistantSession'
+      - type: object
+        required: [turns]
+        properties:
+          turns:
+            type: array
+            items:
+              $ref: '#/components/schemas/AssistantTurn'
+    AssistantSessionPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantSession'
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
     Error:
       type: object
       description: Единый формат ошибок для всех эндпоинтов.
@@ -914,12 +1602,6 @@ components:
       - TECH_PARTNER
       - MPP
       - DO_NOT_WORK
-    ClientStatus:
-      type: string
-      description: Статус клиента (`spec.md` §2.2).
-      enum:
-      - ACTIVE
-      - INACTIVE
     Stage:
       type: string
       description: Этап работы по клиенту (`spec.md` §2.2).
@@ -990,13 +1672,18 @@ components:
       - kcr_code
       - inn
       - organization_name
-      - status
       - tags
       - current_stage
       - assigned_operator_id
       - dynamics
       - latest_snapshot
+      - dynamics_quarter
+      - dynamics_previous_quarter
+      - dynamics_current_documents
+      - dynamics_previous_documents
+      - quarter_summary
       properties:
+        assignment_id: { type: [string, 'null'], format: uuid }
         work_quarter:
           type:
           - string
@@ -1007,18 +1694,22 @@ components:
           type: string
           description: Код КЦР — первичный бизнес-ключ.
         inn:
-          type: string
+          type:
+          - string
+          - 'null'
           description: ИНН; один ИНН может иметь несколько Кодов КЦР.
         kpp:
-          type: string
+          type:
+          - string
+          - 'null'
         organization_name:
-          type: string
-        status:
-          $ref: '#/components/schemas/ClientStatus'
-        is_blocked:
-          type: boolean
+          type:
+          - string
+          - 'null'
         manager_name:
-          type: string
+          type:
+          - string
+          - 'null'
         tags:
           type: array
           items:
@@ -1031,10 +1722,13 @@ components:
           - 'null'
           format: uuid
           description: Оператор, за которым закреплён клиент; `null` — клиент свободен.
+        operator_name:
+          type: [string, 'null']
+          description: Логин ответственного из Identity DB; null при отсутствии назначения или пользователя.
         dynamics:
           $ref: '#/components/schemas/NullableDynamics'
-          description: Две последние записи выбранного исходного quarter; без выбранного квартала или сравнимой
-            пары — null. Суммарный остаток выводится отдельно.
+          description: Сравнение актуальных остатков quarter и предыдущего исходного квартала. Нет одного периода
+            — null; текущий ноль при известной паре — ALL_SUBMITTED.
         latest_snapshot:
           oneOf:
           - $ref: '#/components/schemas/QuarterSnapshotBrief'
@@ -1066,6 +1760,27 @@ components:
           description: Категория непрерывного периода клиента; null при нулевом остатке. См. ADR-0003.
           oneOf:
           - $ref: '#/components/schemas/Duration'
+          - type: 'null'
+        dynamics_quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+        dynamics_previous_quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+        dynamics_current_documents:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        dynamics_previous_documents:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        quarter_summary:
+          description: Выбранный quarter; отсутствие периода — null. Общий остаток всех периодов отдельно.
+          oneOf:
+          - $ref: '#/components/schemas/QuarterSummary'
           - type: 'null'
     ClientListResponse:
       type: object
@@ -1138,23 +1853,30 @@ components:
           format: date-time
     ClientCard:
       type: object
-      description: Карточка клиента с полной историей взаимодействия (`spec.md` §3.3, §4.4).
+      description: Карточка клиента с полной историей взаимодействия (`spec.md` §3.3, §4.4). Рабочие поля заполняет
+        Gateway агрегацией Clients + Operator Work + Identity DB (ADR-0012).
       required:
       - kcr_code
       - inn
       - organization_name
-      - status
       - tags
       - current_stage
       - assignment
       - snapshots
+      - dynamics_quarter
+      - dynamics_previous_quarter
+      - dynamics_current_documents
+      - dynamics_previous_documents
+      - quarter_summary
       properties:
+        assignment_id: { type: [string, 'null'], format: uuid }
         work_quarter:
           type:
           - string
           - 'null'
           pattern: ^\d{4}_Q[1-4]$
-          description: Квартал цикла обзвона; может отличаться от кварталов документов.
+          description: Квартал цикла обзвона; может отличаться от кварталов документов. Заполняет Gateway из
+            Operator Work (ADR-0012); null, если действующего цикла нет.
         kcr_code:
           type: string
         inn:
@@ -1169,10 +1891,6 @@ components:
           type:
           - string
           - 'null'
-        status:
-          $ref: '#/components/schemas/ClientStatus'
-        is_blocked:
-          type: boolean
         manager_name:
           type:
           - string
@@ -1187,8 +1905,13 @@ components:
           items:
             $ref: '#/components/schemas/Tag'
         current_stage:
-          $ref: '#/components/schemas/Stage'
+          description: Этап работы по клиенту; null, если действующего цикла обзвона нет (ADR-0012).
+          oneOf:
+          - $ref: '#/components/schemas/Stage'
+          - type: 'null'
         assignment:
+          description: Активное закрепление или null (свободный клиент); Gateway разрешает operator_name по логину
+            Identity DB (ADR-0012).
           oneOf:
           - $ref: '#/components/schemas/ClientAssignmentInfo'
           - type: 'null'
@@ -1199,8 +1922,8 @@ components:
             $ref: '#/components/schemas/QuarterSnapshot'
         dynamics:
           $ref: '#/components/schemas/NullableDynamics'
-          description: Две последние записи выбранного исходного quarter; без выбранного квартала или сравнимой
-            пары — null. Суммарный остаток выводится отдельно.
+          description: Сравнение актуальных остатков quarter и предыдущего исходного квартала. Нет одного периода
+            — null; текущий ноль при известной паре — ALL_SUBMITTED.
         needs_review:
           type: boolean
           description: Проверить унаследованные/неполные сведения
@@ -1228,8 +1951,30 @@ components:
           oneOf:
           - $ref: '#/components/schemas/Duration'
           - type: 'null'
+        dynamics_quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+        dynamics_previous_quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+        dynamics_current_documents:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        dynamics_previous_documents:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        quarter_summary:
+          description: Выбранный quarter; отсутствие периода — null. Общий остаток всех периодов отдельно.
+          oneOf:
+          - $ref: '#/components/schemas/QuarterSummary'
+          - type: 'null'
     EventListResponse:
       type: object
+      description: Страница хроники взаимодействия клиента.
       required:
       - items
       - page
@@ -1239,7 +1984,16 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/ClientEvent'
+            anyOf:
+            - $ref: '#/components/schemas/HistoryEvent'
+            - title: Событие из Operator Work на время перехода на Client History
+              allOf:
+              - $ref: '#/components/schemas/ClientEvent'
+              - type: object
+                properties:
+                  actor_name:
+                    type: string
+                    description: Логин автора из Identity, если он найден.
         page:
           type: integer
         page_size:
@@ -1285,30 +2039,43 @@ components:
           type: string
           pattern: ^\d{4}_Q[1-4]$
           example: 2026_Q2
+        observation_order:
+          type: integer
+          description: Порядок исправлений одной даты.
+        inherited_fields:
+          type: object
+          additionalProperties: true
     SnapshotHistoryResponse:
       type: object
       required:
       - items
-      - page
-      - page_size
       - total
+      - limit
+      - offset
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/SnapshotHistoryRecord'
-        page:
-          type: integer
-        page_size:
-          type: integer
         total:
           type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 100000000
     EventType:
       type: string
-      description: Тип события ленты (`spec.md` §2.4).
+      description: Тип события (`spec.md` §2.5, §2.10). `EMAIL_SENT` и `CLAIM_UPDATE` зарезервированы до согласования UC-14–19.
       enum:
       - CALL_RESULT
       - HISTORICAL_COMMENT
+      - COMMENT
+      - PUBLICATION
       - EMAIL_SENT
       - STAGE_CHANGE
       - CLAIM_UPDATE
@@ -1321,6 +2088,101 @@ components:
       - REFUSAL
       - NO_ANSWER
       - WRONG_NUMBER
+    CallEventCreate:
+      type: object
+      additionalProperties: false
+      required: [event_type, request_id, expected_assignment_id, work_quarter, call_result]
+      properties:
+        document_quarters:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Явно выбранные исходные кварталы документов. Пустой список означает общее событие или отсутствие подтверждённой привязки.
+          items: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        event_type: { const: CALL_RESULT }
+        request_id:
+          type: string
+          format: uuid
+          description: Сохраняется при повторе запроса.
+        expected_assignment_id:
+          type: string
+          format: uuid
+          description: Назначение, под которым оператор открыл форму.
+        work_quarter: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        call_result:
+          $ref: '#/components/schemas/CallResult'
+        comment_text: { type: string, maxLength: 4000, default: '' }
+        promised_date: { type: [string, 'null'], format: date }
+        wait_until:
+          type: [string, 'null']
+          format: date
+          description: Будущая дата ожидания по Москве. Применяется только при актуальном назначении.
+    HistoricalCommentCreate:
+      type: object
+      additionalProperties: false
+      required: [event_type, request_id, comment_text, historical_event_date]
+      properties:
+        document_quarters:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Явно выбранные исходные кварталы документов. Пустой список означает общее событие или отсутствие подтверждённой привязки.
+          items: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        event_type: { const: HISTORICAL_COMMENT }
+        request_id:
+          type: string
+          format: uuid
+          description: Сохраняется при повторной отправке.
+        comment_text: { type: string, minLength: 1, maxLength: 4000 }
+        historical_event_date:
+          type: string
+          format: date-time
+          description: Фактическая дата и время события в прошлом с часовым поясом.
+        work_quarter:
+          type: [string, 'null']
+          pattern: '^[0-9]{4}_Q[1-4]$'
+          description: Текущий квартал работы или null для общей истории клиента.
+    CommentCreate:
+      type: object
+      additionalProperties: false
+      required: [event_type, request_id, work_quarter, comment_text]
+      properties:
+        document_quarters:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Явно выбранные исходные кварталы документов. Пустой список означает общее событие или отсутствие подтверждённой привязки.
+          items: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        event_type: { const: COMMENT }
+        request_id:
+          type: string
+          format: uuid
+          description: Сохраняется при повторе запроса.
+        work_quarter: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        comment_text: { type: string, minLength: 1, maxLength: 4000 }
+    SavedCallEvent:
+      allOf:
+      - $ref: '#/components/schemas/ClientEvent'
+      - type: object
+        required: [wait_applied]
+        properties:
+          event_type: { const: CALL_RESULT }
+          wait_applied: { type: boolean }
+    SavedHistoricalComment:
+      allOf:
+      - $ref: '#/components/schemas/ClientEvent'
+      - type: object
+        required: [historical_event_date]
+        properties:
+          event_type: { const: HISTORICAL_COMMENT }
+          historical_event_date: { type: string, format: date-time }
+    SavedCommentEvent:
+      allOf:
+      - $ref: '#/components/schemas/ClientEvent'
+      - type: object
+        properties:
+          event_type: { const: COMMENT }
+          historical_event_date: { type: 'null' }
     ClientEventCreate:
       type: object
       description: Создание события (`spec.md` §3.3).
@@ -1333,6 +2195,7 @@ components:
             event_type:
               enum:
               - CALL_RESULT
+              - COMMENT
               - EMAIL_SENT
               - STAGE_CHANGE
               - CLAIM_UPDATE
@@ -1408,9 +2271,187 @@ components:
           - CLAIM
           - CLOSED
           description: Новый этап для STAGE_CHANGE; WAIT_DEADLINE требует wait_until.
+    HistoryEvent:
+      type: object
+      description: Запись хроники взаимодействия клиента (`spec.md` §2.10, ADR-0020). Отдаётся от новых к старым по `occurred_at`.
+      required:
+      - id
+      - kcr_code
+      - event_type
+      - work_quarter
+      - cycle_id
+      - document_quarters
+      - actor_id
+      - actor_name
+      - occurred_at
+      - recorded_at
+      - seq
+      - payload
+      - author_id
+      - comment_text
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        kcr_code:
+          type: string
+        event_type:
+          $ref: '#/components/schemas/EventType'
+        work_quarter:
+          type:
+          - string
+          - 'null'
+          pattern: ^\d{4}_Q[1-4]$
+          description: Квартал цикла обзвона; может отличаться от кварталов документов.
+        cycle_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: ID цикла обзвона; null у общей записи без цикла.
+        document_quarters:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Явно выбранные исходные кварталы документов. Пустой список означает общее событие или отсутствие подтверждённой привязки.
+          items: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
+        actor_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Пользователь, чья команда вызвала событие. null у событий, порождённых правилами без команды (истечение срока, перенос ожидания).
+        actor_name:
+          type:
+          - string
+          - 'null'
+          description: Логин автора на момент записи; пуст, если пользователь не найден.
+        occurred_at:
+          type: string
+          format: date-time
+          description: Когда событие произошло; для прошлого комментария — указанная дата.
+        recorded_at:
+          type: string
+          format: date-time
+          description: Когда событие записано.
+        seq:
+          type: integer
+          format: int64
+          description: Порядок событий с одной датой.
+        payload:
+          $ref: '#/components/schemas/EventPayload'
+        author_id:
+          type: string
+          format: uuid
+          deprecated: true
+          description: 'Совпадает с actor_id; у события без автора — нулевой UUID. Используйте actor_id.'
+        comment_text:
+          type: string
+          deprecated: true
+          description: 'Для звонка и комментариев совпадает с payload.comment_text; для системных событий — готовый заголовок.'
+        created_at:
+          type: string
+          format: date-time
+          deprecated: true
+          description: Совпадает с recorded_at. Используйте recorded_at.
+        historical_event_date:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          deprecated: true
+          description: 'Для HISTORICAL_COMMENT совпадает с occurred_at, иначе null. Используйте occurred_at.'
+        call_result:
+          deprecated: true
+          oneOf:
+          - $ref: '#/components/schemas/CallResult'
+          - type: 'null'
+          description: Совпадает с payload.call_result.
+        promised_date:
+          type:
+          - string
+          - 'null'
+          format: date
+          deprecated: true
+          description: Совпадает с payload.promised_date.
+        wait_until:
+          type:
+          - string
+          - 'null'
+          format: date
+          deprecated: true
+          description: Совпадает с payload.wait_until.
+        stage:
+          type:
+          - string
+          - 'null'
+          deprecated: true
+          description: 'Для STAGE_CHANGE совпадает с payload.to_stage; для звонка с применённым сроком — WAIT_DEADLINE.'
+    EventPayload:
+      type: object
+      additionalProperties: true
+      description: Детали события; состав ключей зависит от `event_type`. PUBLICATION — без деталей. Ключи зарезервированных типов EMAIL_SENT и CLAIM_UPDATE согласуются вместе с UC-14–19; строгий состав каждого типа задаёт внутренний контракт Client History.
+      properties:
+        call_result:
+          $ref: '#/components/schemas/CallResult'
+          description: CALL_RESULT — результат звонка.
+        comment_text:
+          type: string
+          description: CALL_RESULT, HISTORICAL_COMMENT, COMMENT — текст.
+        promised_date:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: CALL_RESULT — обещанный срок передачи оригиналов.
+        wait_until:
+          type:
+          - string
+          - 'null'
+          format: date
+          description: CALL_RESULT — применённый срок ожидания; STAGE_CHANGE — срок на момент смены этапа.
+        assignment_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: CALL_RESULT — назначение, под которым записан звонок; OPERATOR_ASSIGN — новое назначение.
+        operator_id:
+          type: string
+          format: uuid
+          description: OPERATOR_ASSIGN — новый ответственный.
+        previous_operator_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: OPERATOR_ASSIGN — прежний ответственный; null, если клиент был свободен.
+        kind:
+          type: string
+          enum: [TAKE, REASSIGN, INHERITED]
+          description: OPERATOR_ASSIGN — взят в работу, перезакреплён, ожидание перенесено в новый цикл.
+        from_stage:
+          oneOf:
+          - $ref: '#/components/schemas/Stage'
+          - type: 'null'
+          description: STAGE_CHANGE — прежний этап; null для первого этапа цикла.
+        to_stage:
+          $ref: '#/components/schemas/Stage'
+          description: STAGE_CHANGE — новый этап.
+        reason:
+          type: string
+          enum: [TAKE, SNAPSHOT, WAIT_SET, WAIT_EXPIRED, RESTORE]
+          description: STAGE_CHANGE — первое взятие в работу, цикл создан по срезу, установлен срок ожидания, срок истёк и клиент возвращён в пул, состояние восстановлено после отката.
+        import_batch_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: STAGE_CHANGE с reason SNAPSHOT — пакет среза, создавший цикл.
     ClientEvent:
       type: object
-      description: Событие ленты клиента (`spec.md` §2.4).
+      description: Событие, сохранённое Operator Work (`spec.md` §2.5), — ответ на создание звонка или комментария. Хронику карточки отдаёт HistoryEvent.
       required:
       - id
       - kcr_code
@@ -1419,6 +2460,12 @@ components:
       - comment_text
       - created_at
       properties:
+        document_quarters:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Явно выбранные исходные кварталы документов. Пустой список означает общее событие или отсутствие подтверждённой привязки.
+          items: { type: string, pattern: '^[0-9]{4}_Q[1-4]$' }
         work_quarter:
           type:
           - string
@@ -1436,7 +2483,9 @@ components:
         event_type:
           $ref: '#/components/schemas/EventType'
         call_result:
-          $ref: '#/components/schemas/CallResult'
+          oneOf:
+          - $ref: '#/components/schemas/CallResult'
+          - type: 'null'
         promised_date:
           type:
           - string
@@ -1461,12 +2510,39 @@ components:
           - string
           - 'null'
           format: date
+    TakeRequest:
+      type: object
+      required: [expected_assignment_id, request_id]
+      properties:
+        expected_assignment_id:
+          type: [string, 'null']
+          format: uuid
+          description: ID назначения из карточки или null для свободного клиента.
+        request_id:
+          type: string
+          format: uuid
+          description: ID операции, сохраняемый при повторе после сетевого сбоя.
+    ReassignmentRequest:
+      type: object
+      required: [id, kcr_code, work_quarter, expected_assignment_id, owner_id, requester_id, created_at, expires_at, status, resolved_at]
+      properties:
+        id: { type: string, format: uuid }
+        kcr_code: { type: string }
+        work_quarter: { type: string }
+        expected_assignment_id: { type: string, format: uuid }
+        owner_id: { type: string, format: uuid }
+        requester_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        resolved_at: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [PENDING, REJECTED, TRANSFERRED, CANCELLED] }
     TakeResponse:
       type: object
       description: Результат атомарного закрепления (`spec.md` §2.7 `ClientAssignment`).
       required:
       - work_quarter
       - kcr_code
+      - assignment_id
       - assigned_operator_id
       - assigned_at
       properties:
@@ -1476,16 +2552,36 @@ components:
           description: Квартал цикла обзвона; может отличаться от кварталов документов.
         kcr_code:
           type: string
+        assignment_id: { type: string, format: uuid }
         assigned_operator_id:
           type: string
           format: uuid
         assigned_at:
           type: string
           format: date-time
+    SnapshotImportPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, filename, selected_quarter, snapshot_date, status, created_at]
+            additionalProperties: false
+            properties:
+              id: { type: string, format: uuid }
+              filename: { type: string }
+              selected_quarter: { type: string, pattern: '^\d{4}_Q[1-4]$' }
+              snapshot_date: { type: string, format: date }
+              status: { type: string, enum: [PROCESSING, COMPLETED, ROLLED_BACK, FAILED] }
+              created_at: { type: string, format: date-time }
     ImportBatch:
       type: object
-      description: Пакет с выбранным кварталом и результатами. Отчёт содержит ошибки; rollback разрешён только для
-        последнего применённого пакета.
+      description: Пакет импорта и результаты. Квартал и дата присутствуют для SNAPSHOT.
       required:
       - id
       - uploaded_by
@@ -1495,9 +2591,7 @@ components:
       - success_count
       - error_count
       - created_at
-      - selected_quarter
       - import_type
-      - snapshot_date
       properties:
         id:
           type: string
@@ -1520,6 +2614,21 @@ components:
           type: integer
         error_count:
           type: integer
+        error_log:
+          type: array
+          description: Ошибки обработки Excel. Код КЦР из среза, отсутствующий в текущем реестре, указывается здесь.
+          items:
+            type: object
+            required: [sheet, row_number, kcr_code, reason]
+            properties:
+              sheet:
+                type: string
+              row_number:
+                type: integer
+              kcr_code:
+                type: [string, 'null']
+              reason:
+                type: string
         created_at:
           type: string
           format: date-time
@@ -1535,6 +2644,17 @@ components:
         snapshot_date:
           type: string
           format: date
+      if:
+        properties:
+          import_type:
+            const: SNAPSHOT
+      then:
+        required: [selected_quarter, snapshot_date]
+      else:
+        not:
+          anyOf:
+          - required: [selected_quarter]
+          - required: [snapshot_date]
     AssistantSummaryResponse:
       type: object
       required:
@@ -1566,12 +2686,72 @@ components:
       properties:
         query:
           type: string
+          minLength: 1
+          maxLength: 2000
           description: Запрос на естественном языке.
           example: Не VIP, непереданных >25%, без изменений
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Максимальное число клиентов в списке — объём выборки под возможности операторов. По умолчанию
+            применяется настройка сервиса.
+          example: 200
+    SelectionCriteria:
+      type: object
+      description: Применённые условия отбора. Имена полей совпадают с параметрами `GET /api/v1/clients`;
+        `exclude_tags` и `assignment` применяет сервис ассистента.
+      additionalProperties: false
+      properties:
+        quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+          description: Квартал сравнения с предшествующим.
+        work_quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+          description: Квартал обзвона.
+        dynamics:
+          $ref: '#/components/schemas/Dynamics'
+        duration:
+          $ref: '#/components/schemas/Duration'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+          description: Признаки, которые клиент должен иметь.
+        exclude_tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+          description: Признаки, которых у клиента не должно быть.
+        assignment:
+          type: string
+          enum:
+          - FREE
+          - ASSIGNED
+          description: Наличие активного ответственного в текущем опубликованном цикле.
+        min_unsubmitted_documents:
+          type: integer
+          minimum: 0
+        max_unsubmitted_documents:
+          type: integer
+          minimum: 0
+        min_unsubmitted_percent:
+          type: number
+          minimum: 0
+          maximum: 100
+        max_unsubmitted_percent:
+          type: number
+          minimum: 0
+          maximum: 100
     FilterQueryResponse:
       type: object
       required:
       - items
+      - total
+      - criteria
+      - not_applied
       properties:
         items:
           type: array
@@ -1585,23 +2765,90 @@ components:
                 type: string
               reason:
                 type: string
-                description: Текстовая причина соответствия запросу.
+                description: Причина попадания в список по фактам отобранной записи.
                 example: Не VIP, непереданных 32%, динамика NO_CHANGE
+        total:
+          type: integer
+          minimum: 0
+          description: Число клиентов, подходящих под применённые условия, до ограничения `limit`.
+        criteria:
+          $ref: '#/components/schemas/SelectionCriteria'
+        not_applied:
+          type: array
+          items:
+            type: string
+          description: Условия запроса, которые отбор не учёл; может быть пустым.
+          example:
+          - обещали передать до конца месяца
+    UIMessage:
+      type: object
+      description: Сообщение диалога в формате AI SDK UI message.
+      required:
+      - id
+      - role
+      - parts
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum:
+          - user
+          - assistant
+        parts:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: 'Часть сообщения: текст, вызов инструмента или результат инструмента. Состав частей
+              определяется протоколом AI SDK.'
     ChatRequest:
       type: object
       required:
-      - kcr_code
-      - message
+      - messages
       properties:
-        kcr_code:
+        messages:
+          type: array
+          minItems: 1
+          description: История диалога; последнее сообщение задаёт новый вопрос или результат клиентского инструмента.
+          items:
+            $ref: '#/components/schemas/UIMessage'
+    InputRequest:
+      type: object
+      description: Запрос на ввод — сообщение и схема полей формы.
+      required:
+      - key
+      - message
+      - requested_schema
+      properties:
+        key:
           type: string
-          description: Клиент, по которому задаётся вопрос.
+          description: Имя запрашиваемого данного; совпадает с именем поля в `requested_schema`.
         message:
           type: string
-          minLength: 1
+          description: Вопрос пользователю.
+        requested_schema:
+          type: object
+          additionalProperties: true
+          description: Плоская JSON Schema из примитивных полей формы.
+    InputResponse:
+      type: object
+      required:
+      - action
+      properties:
+        action:
+          type: string
+          enum:
+          - accept
+          - decline
+          - cancel
+        content:
+          type: object
+          additionalProperties: true
+          description: Значения полей формы по `requested_schema`; только при `accept`.
     EventReference:
       type: object
-      description: Ссылка на событие, на котором основан ответ (`spec.md` §3.4).
+      description: Ссылка на запись хроники или наблюдение журнала, на которой основан ответ (`spec.md` §3.4).
       required:
       - event_id
       - event_date
@@ -1612,18 +2859,81 @@ components:
         event_date:
           type: string
           format: date-time
-          description: Дата события (`historical_event_date`, если заполнена, иначе `created_at`).
-    ChatResponse:
-      type: object
-      required:
-      - answer
-      - event_references
-      properties:
-        answer:
+          description: 'Дата записи: для события хроники — `occurred_at`, для наблюдения журнала — дата среза.'
+        quarter:
           type: string
-          description: Ответ строго на основе контекста БД по клиенту.
-        event_references:
+          pattern: ^\d{4}_Q[1-4]$
+          description: Исходный квартал наблюдения журнала; для события хроники отсутствует.
+    RecoveryCommand:
+      type: object
+      additionalProperties: false
+      required:
+      - operation_id
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+    PoolPublicationRequest:
+      type: object
+      description: Команда публикации списка клиентов на обзвон (`spec.md` §3.3).
+      required:
+      - codes
+      properties:
+        codes:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: Повторяющиеся коды обрабатываются один раз.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+    PoolClient:
+      type: object
+      description: Клиент опубликованного пула и его актуальный ответственный.
+      required:
+      - kcr_code
+      - assigned_operator_id
+      properties:
+        kcr_code:
+          type: string
+        assigned_operator_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Оператор, за которым закреплён клиент; `null` — клиент свободен.
+    PoolResponse:
+      type: object
+      description: Опубликованные клиенты выбранного квартала.
+      required:
+      - items
+      properties:
+        items:
           type: array
           items:
-            $ref: '#/components/schemas/EventReference'
-          description: Обязательные ссылки на даты событий; может быть пустым.
+            $ref: '#/components/schemas/PoolClient'
+    QuarterSummary:
+      type: object
+      required:
+      - quarter
+      - total_documents
+      - unsubmitted_documents
+      - unsubmitted_percent
+      properties:
+        quarter:
+          type: string
+          pattern: ^\d{4}_Q[1-4]$
+        total_documents:
+          type: integer
+          minimum: 0
+        unsubmitted_documents:
+          type: integer
+          minimum: 0
+        unsubmitted_percent:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          description: unsubmitted_documents/total_documents*100; при нулевом total — null. Значение не ограничивается
+            искусственно 100.

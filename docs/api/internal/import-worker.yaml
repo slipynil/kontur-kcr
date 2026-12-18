@@ -40,10 +40,9 @@ paths:
       tags:
       - Imports
       operationId: uploadImport
-      summary: Загрузить файл с выбранным кварталом
-      description: Приём XLSX с обязательным выбором квартала и типа данных. Квартал не выводится из даты файла.
-        Создаётся пакет; после применения согласованно обновляется работа операторов с сохранением действующего
-        срока.
+      summary: Загрузить реестр или срез из Excel
+      description: Квартал и дата обязательны только для SNAPSHOT. Применение среза обновляет работу операторов
+        с сохранением действующего срока.
       parameters:
       - $ref: '#/components/parameters/UserIdHeader'
       requestBody:
@@ -54,9 +53,7 @@ paths:
               type: object
               required:
               - file
-              - selected_quarter
               - import_type
-              - snapshot_date
               properties:
                 file:
                   type: string
@@ -74,6 +71,17 @@ paths:
                 snapshot_date:
                   type: string
                   format: date
+              if:
+                properties:
+                  import_type:
+                    const: SNAPSHOT
+              then:
+                required: [selected_quarter, snapshot_date]
+              else:
+                not:
+                  anyOf:
+                  - required: [selected_quarter]
+                  - required: [snapshot_date]
       responses:
         '202':
           description: Файл принят в обработку.
@@ -82,24 +90,63 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImportBatch'
         '400':
-          description: Файл не передан или не является `.xlsx`.
+          description: Некорректный файл `.xlsx` или параметры выбранного типа импорта.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: Хранилище файлов, настроенный архив или Import DB временно недоступны (`IMPORT_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /imports/snapshots:
+    get:
+      tags: [Imports]
+      operationId: listSnapshotImports
+      summary: История загрузок срезов для администратора
+      description: |
+        Все пакеты SNAPSHOT, включая ошибочные и отменённые, по убыванию created_at и id.
+        Читается только журнал Import DB. Наличие исходника в S3-архиве проверяется при скачивании.
+      parameters:
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/AdminRoleHeader'
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}
+      - name: page_size
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: Страница журнала срезов.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotImportPage'
+        '400':
+          description: Некорректные параметры страницы (INVALID_IMPORT_REQUEST).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/ArchiveForbidden'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
   /imports/{batch_id}:
     get:
       tags:
       - Imports
       operationId: getImport
       summary: Отчёт о пакете [Предложение]
-      description: 'Сводка импорта для дашборда (`spec.md` §4.1): счётчики успешно/ошибок и
-
-        строки `import_errors` с причинами отсева (для виджета скачивания
-
-        `.xlsx` с ошибками).
-
-        '
+      description: |
+        Сводка импорта для дашборда (`spec.md` §4.1): счётчики успешно/ошибок и
+        строки `import_errors` с причинами отсева. Файл с теми же ошибками доступен по `/imports/{batch_id}/errors.xlsx`.
       parameters:
       - name: batch_id
         in: path
@@ -114,6 +161,101 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImportBatch'
+        '400':
+          description: '`batch_id` не является UUID.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_IMPORT_ID
+                message: ID пакета должен быть UUID
+        '404':
+          description: Пакет не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /imports/{batch_id}/original.xlsx:
+    get:
+      tags: [Imports]
+      operationId: downloadImportOriginal
+      summary: Скачать исходную книгу среза из закрытого архива
+      description: |
+        Только ADMIN и только SNAPSHOT. Проверяется SHA-256 по записи пакета.
+        Рабочая копия и отчёт об ошибках не заменяют исходник.
+      parameters:
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/AdminRoleHeader'
+      - name: batch_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Принятый файл без изменений.
+          headers:
+            Content-Disposition:
+              description: Вложение с безопасным именем файла и именем в UTF-8 (filename*).
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, const: no-store}
+            X-Content-Type-Options:
+              schema: {type: string, const: nosniff}
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '400':
+          description: Некорректный UUID пакета (INVALID_IMPORT_ID).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/ArchiveForbidden'
+        '404':
+          description: Пакет среза, его хеш или исходник не найден (IMPORT_ORIGINAL_NOT_FOUND).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ImportUnavailable'
+  /imports/{batch_id}/errors.xlsx:
+    get:
+      tags:
+      - Imports
+      operationId: downloadImportErrors
+      summary: Скачать ошибки пакета в Excel
+      description: Книга содержит лист, номер строки Excel, код КЦР и причину. Для пакета без ошибок возвращается книга с заголовками.
+      parameters:
+      - name: batch_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Отчёт об ошибках.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: '`batch_id` не является UUID.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_IMPORT_ID
+                message: ID пакета должен быть UUID
         '404':
           description: Пакет не найден.
           content:
@@ -128,7 +270,7 @@ paths:
       summary: Откатить импорт
       description: Отменить только последний применённый неотменённый пакет в системе. Созданные данные и связанная
         работа операторов удаляются; прежние значения обновлённых записей восстанавливаются. Другой пакет -> 409
-        IMPORT_NOT_LATEST. Начатая работа не блокирует откат. Завершение только после согласованной очистки сервисов.
+        IMPORT_NOT_LATEST. Повтор с исходным operation_id продолжает сохранённые шаги и возвращает итоговый отчёт.
       parameters:
       - name: batch_id
         in: path
@@ -136,6 +278,22 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: X-User-Id
+        in: header
+        required: true
+        description: Инициатор отката из проверенного контекста Gateway.
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation_id:
+                  type: string
+                  format: uuid
       responses:
         '200':
           description: Пакет откачен.
@@ -143,6 +301,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImportBatch'
+        '400':
+          description: '`batch_id` не является UUID.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_IMPORT_ID
+                message: ID пакета должен быть UUID
         '404':
           description: Пакет не найден.
           content:
@@ -150,7 +317,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Пакет не последний или имеет недопустимый статус.
+          description: Пакет не последний, идентификатор операции занят либо цели очистки требуют сверки.
           content:
             application/json:
               schema:
@@ -158,17 +325,65 @@ paths:
               example:
                 code: IMPORT_NOT_LATEST
                 message: Можно отменить только последний применённый пакет
+        '503':
+          description: Координация отката между затронутыми сервисами недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: IMPORT_ROLLBACK_UNAVAILABLE
+                message: Координация отката между сервисами недоступна
 components:
   parameters:
     UserIdHeader:
       name: X-User-Id
       in: header
       required: true
-      description: Пользователь, загрузивший файл; проставляется Gateway.
+      description: Инициатор запроса; проставляется Gateway.
       schema:
         type: string
         format: uuid
+    AdminRoleHeader:
+      name: X-User-Role
+      in: header
+      required: true
+      description: Роль из проверенного контекста Gateway.
+      schema: {type: string, const: ADMIN}
+  responses:
+    ArchiveForbidden:
+      description: Архив доступен только администратору (FORBIDDEN).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ImportUnavailable:
+      description: Import DB недоступна, архив не настроен, недоступен или хеш не совпал (IMPORT_UNAVAILABLE).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
+    SnapshotImportPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, filename, selected_quarter, snapshot_date, status, created_at]
+            additionalProperties: false
+            properties:
+              id: {type: string, format: uuid}
+              filename: {type: string}
+              selected_quarter: {type: string, pattern: '^\d{4}_Q[1-4]$'}
+              snapshot_date: {type: string, format: date}
+              status: {type: string, enum: [PROCESSING, COMPLETED, ROLLED_BACK, FAILED]}
+              created_at: {type: string, format: date-time}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        page_size: {type: integer, minimum: 1, maximum: 100}
+        total: {type: integer, minimum: 0}
     Error:
       type: object
       required:
@@ -187,6 +402,7 @@ components:
       properties:
         row_number:
           type: integer
+          description: Номер строки Excel с единицы. Ноль обозначает сообщение о листе или книге целиком.
         kcr_code:
           type:
           - string
@@ -198,8 +414,7 @@ components:
           type: string
     ImportBatch:
       type: object
-      description: Пакет с выбранным кварталом и результатами. Отчёт содержит ошибки; rollback разрешён только для
-        последнего применённого пакета.
+      description: Пакет импорта и результаты. Квартал и дата присутствуют для SNAPSHOT.
       required:
       - id
       - uploaded_by
@@ -209,9 +424,7 @@ components:
       - success_count
       - error_count
       - created_at
-      - selected_quarter
       - import_type
-      - snapshot_date
       properties:
         id:
           type: string
@@ -241,6 +454,13 @@ components:
         created_at:
           type: string
           format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        clients_applied_at:
+          type: [string, 'null']
+          format: date-time
+          description: Clients Service подтвердил локальное применение. Обновление операторской работы ещё не подтверждено.
         selected_quarter:
           type: string
           pattern: ^\d{4}_Q[1-4]$
@@ -253,3 +473,14 @@ components:
         snapshot_date:
           type: string
           format: date
+      if:
+        properties:
+          import_type:
+            const: SNAPSHOT
+      then:
+        required: [selected_quarter, snapshot_date]
+      else:
+        not:
+          anyOf:
+          - required: [selected_quarter]
+          - required: [snapshot_date]

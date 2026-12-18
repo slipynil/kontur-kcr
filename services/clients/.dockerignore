@@ -1,0 +1,9 @@
+# Whitelist: только то, что Dockerfile копирует в контекст сборки.
+*
+!pyproject.toml
+!poetry.lock
+!src
+!migrations
+!alembic.ini
+# Локальный мусор не тащим даже внутри разрешённых каталогов.
+**/__pycache__
